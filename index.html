@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Открытый мир</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #a9cfe8; }
+  canvas { display: block; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  #hint, #lock {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    background: rgba(0, 0, 0, .38); color: #fff;
+    font: 13px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+    letter-spacing: .2px; white-space: nowrap; pointer-events: none;
+    border-radius: 8px;
+  }
+  #hint {
+    bottom: 26px; padding: 8px 14px;
+    transition: opacity 1.5s ease;
+  }
+  #lock {
+    top: 14px; padding: 6px 12px; font-size: 12px;
+    opacity: 0; transition: opacity .2s ease;
+  }
+  #lock.on { opacity: 1; }
+</style>
+</head>
+<body>
+<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · WASD — идти · Shift — бег · Пробел — прыжок · колесо — зум</div>
+<div id="lock">Мышь захвачена игрой · Esc или правая кнопка — освободить</div>
+<script src="three.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  const SKY = 0xa9cfe8;
+
+  // ---------- сцена ----------
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(SKY);
+  scene.fog = new THREE.Fog(SKY, 60, 230);
+
+  const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 800);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  if ('outputColorSpace' in renderer) renderer.outputColorSpace = THREE.SRGBColorSpace;
+  else renderer.outputEncoding = THREE.sRGBEncoding;
+  document.body.appendChild(renderer.domElement);
+
+  // ---------- свет ----------
+  scene.add(new THREE.HemisphereLight(0xe8f4ff, 0x3b7528, 0.6));
+
+  const sun = new THREE.DirectionalLight(0xfff3e0, 1.25);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(1024, 1024);
+  const sc = sun.shadow.camera;
+  sc.left = -14; sc.right = 14; sc.top = 14; sc.bottom = -14; sc.near = 1; sc.far = 120;
+  sun.shadow.bias = -0.0005;
+  const sunTarget = new THREE.Object3D();
+  scene.add(sun, sunTarget);
+  sun.target = sunTarget;
+
+  // ---------- трава ----------
+  function grassTexture() {
+    const S = 512;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+
+    function paint(dx, dy) {
+      g.save();
+      g.translate(dx, dy);
+
+      g.fillStyle = '#3f8a2e';
+      g.fillRect(0, 0, S, S);
+
+      // крупные пятна оттенка
+      for (let i = 0; i < 160; i++) {
+        const x = Math.random() * S, y = Math.random() * S, r = 14 + Math.random() * 46;
+        g.fillStyle = 'hsla(' + (98 + Math.random() * 26) + ',' + (34 + Math.random() * 22) + '%,' +
+                      (22 + Math.random() * 15) + '%,0.10)';
+        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+      }
+
+      // травинки
+      for (let i = 0; i < 8000; i++) {
+        const x = Math.random() * S, y = Math.random() * S;
+        const h = 2 + Math.random() * 6;
+        const lean = (Math.random() - 0.5) * 3;
+        g.strokeStyle = 'hsla(' + (90 + Math.random() * 30) + ',' + (38 + Math.random() * 30) + '%,' +
+                        (23 + Math.random() * 24) + '%,' + (0.25 + Math.random() * 0.55) + ')';
+        g.lineWidth = 1 + Math.random() * 0.9;
+        g.beginPath();
+        g.moveTo(x, y);
+        g.quadraticCurveTo(x + lean * 0.5, y - h * 0.6, x + lean, y - h);
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // рисуем с переносом по краям — текстура тайлится без швов
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) paint(dx * S, dy * S);
+
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(700, 700);
+    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(4000, 4000),
+    new THREE.MeshStandardMaterial({ map: grassTexture(), roughness: 1, metalness: 0 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  // ---------- человек ----------
+  const COL = { skin: 0xe3ae83, shirt: 0x3568c9, pants: 0x2f3a52, shoe: 0x232323, hair: 0x3b2a1e };
+
+  function mat(color) {
+    return new THREE.MeshStandardMaterial({ color: color, roughness: 0.85, metalness: 0 });
+  }
+  function capsule(r, len, color) {
+    const geo = new THREE.CapsuleGeometry(r, len, 5, 14);
+    const m = new THREE.Mesh(geo, mat(color));
+    m.castShadow = true;
+    return m;
+  }
+  // капсула, подвешенная за верхнюю точку (для рук и ног)
+  function hanging(r, len, color) {
+    const geo = new THREE.CapsuleGeometry(r, len, 5, 14);
+    geo.translate(0, -(len / 2 + r), 0);
+    const m = new THREE.Mesh(geo, mat(color));
+    m.castShadow = true;
+    return m;
+  }
+
+  const player = new THREE.Group();          // позиция в мире + поворот
+  const body = new THREE.Group();            // покачивание при ходьбе
+  player.add(body);
+  scene.add(player);
+
+  // ноги
+  const legL = new THREE.Group(); legL.position.set(-0.135, 0.8, 0);
+  const legR = new THREE.Group(); legR.position.set(0.135, 0.8, 0);
+  legL.add(hanging(0.115, 0.56, COL.pants));
+  legR.add(hanging(0.115, 0.56, COL.pants));
+  [legL, legR].forEach(function (leg) {
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.09, 0.28), mat(COL.shoe));
+    shoe.position.set(0, -0.77, 0.05);
+    shoe.castShadow = true;
+    leg.add(shoe);
+  });
+  body.add(legL, legR);
+
+  // торс
+  const torso = capsule(0.18, 0.28, COL.shirt);
+  torso.position.set(0, 1.12, 0);
+  body.add(torso);
+
+  // руки
+  const armL = new THREE.Group(); armL.position.set(-0.262, 1.41, 0); armL.rotation.z = 0.09;
+  const armR = new THREE.Group(); armR.position.set(0.262, 1.41, 0); armR.rotation.z = -0.09;
+  armL.add(hanging(0.08, 0.46, COL.shirt));
+  armR.add(hanging(0.08, 0.46, COL.shirt));
+  body.add(armL, armR);
+
+  // шея
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.12, 14), mat(COL.skin));
+  neck.position.set(0, 1.46, 0);
+  neck.castShadow = true;
+  body.add(neck);
+
+  // голова
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.175, 20, 16), mat(COL.skin));
+  head.position.set(0, 1.69, 0);
+  head.castShadow = true;
+  body.add(head);
+
+  // волосы (шапкой сверху-сзади)
+  const hair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.178, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55),
+    mat(COL.hair)
+  );
+  hair.position.set(0, 1.69, -0.012);
+  hair.rotation.x = -0.22;
+  hair.castShadow = true;
+  body.add(hair);
+
+  // глаза — чтобы было видно, куда смотрит
+  const eyeGeo = new THREE.SphereGeometry(0.024, 10, 8);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x1d1a17 });
+  [-0.062, 0.062].forEach(function (x) {
+    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    eye.position.set(x, 1.705, 0.162);
+    body.add(eye);
+  });
+
+  // ---------- ввод ----------
+  const keys = Object.create(null);
+  addEventListener('keydown', function (e) {
+    keys[e.code] = true;
+    if (e.code === 'Escape') releaseMouse();
+    if (e.code === 'Space' || e.code.indexOf('Arrow') === 0) e.preventDefault();
+  });
+  addEventListener('keyup', function (e) { keys[e.code] = false; });
+  addEventListener('blur', function () {
+    for (const k in keys) keys[k] = false;
+    releaseMouse();
+  });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) releaseMouse(); });
+
+  let camYaw = Math.PI, camPitch = 0.22, camDist = 5.5;
+  let locked = false;      // мышь захвачена: курсор не нужен, камера идёт за движением
+  let freeLook = false;    // запасной режим, если браузер не даёт захватить мышь
+  let dragging = false, lastX = 0, lastY = 0;
+
+  const cv = renderer.domElement;
+
+  // отпустить мышь: работает и когда браузер сам обрабатывает Esc
+  function releaseMouse() {
+    if (document.exitPointerLock && document.pointerLockElement) document.exitPointerLock();
+  }
+
+  const PITCH_MAX = Math.PI / 2;   // ровно сверху: камера строго над персонажем
+  const CAM_MIN_Y = 0.45;          // ниже этой высоты над землёй камера не опускается
+
+  // нижний предел наклона зависит от зума: вблизи можно ниже, вдали — нет, иначе объектив уходит под землю
+  function pitchMin() {
+    return Math.asin(Math.max(-0.95, Math.min(0.95, (CAM_MIN_Y - 0.9) / camDist)));
+  }
+
+  function look(dx, dy) {
+    camYaw -= dx * 0.005;
+    camPitch = Math.max(pitchMin(), Math.min(PITCH_MAX, camPitch + dy * 0.004));
+  }
+
+  // клик — захват мыши: дальше она вращает камеру без нажатых кнопок, Esc — отпустить
+  cv.addEventListener('click', function () {
+    if (locked || !cv.requestPointerLock) return;
+    try {
+      const r = cv.requestPointerLock();
+      if (r && r.catch) r.catch(function () { freeLook = true; });
+    } catch (err) { freeLook = true; }
+  });
+  document.addEventListener('pointerlockchange', function () {
+    locked = document.pointerLockElement === cv;
+    lockBadge.classList.toggle('on', locked);
+    if (locked) freeLook = false;
+    else showHint(3000);
+  });
+  document.addEventListener('pointerlockerror', function () { freeLook = true; });
+
+  // правая кнопка тоже отпускает мышь
+  addEventListener('mousedown', function (e) { if (locked && e.button === 2) releaseMouse(); });
+  addEventListener('contextmenu', function (e) { if (locked) e.preventDefault(); });
+
+  addEventListener('mousemove', function (e) {
+    if (locked) look(e.movementX || 0, e.movementY || 0);
+    else if (freeLook && e.target === cv) look(e.movementX || 0, e.movementY || 0);
+  });
+
+  // перетаскивание — только если захват недоступен
+  cv.addEventListener('pointerdown', function (e) {
+    if (locked || freeLook) return;
+    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    if (cv.setPointerCapture) cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', function (e) {
+    if (!dragging || locked || freeLook) return;
+    look(e.clientX - lastX, e.clientY - lastY);
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  cv.addEventListener('pointerup', function (e) {
+    dragging = false;
+    if (cv.releasePointerCapture && cv.hasPointerCapture && cv.hasPointerCapture(e.pointerId)) cv.releasePointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointercancel', function () { dragging = false; });
+  cv.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    camDist = Math.max(2.5, Math.min(12, camDist + e.deltaY * 0.0035));
+    camPitch = Math.max(pitchMin(), camPitch);
+  }, { passive: false });
+
+  addEventListener('resize', function () {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  // ---------- физика / анимация ----------
+  const WALK = 3.0, RUN = 6.2, GRAVITY = 18, JUMP = 5.2;
+
+  const vel = new THREE.Vector2(0, 0);
+  let vy = 0, onGround = true, walkPhase = 0, idleTime = 0;
+  player.rotation.y = 0;
+
+  const camPos = new THREE.Vector3();
+  const lookAt = new THREE.Vector3(0, 1.3, 0);
+  let camInit = false;
+
+  const hint = document.getElementById('hint');
+  const lockBadge = document.getElementById('lock');
+  let hintTimer = 0;
+  function showHint(ms) {
+    hint.style.opacity = '1';
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(function () { hint.style.opacity = '0'; }, ms || 8000);
+  }
+  showHint(9000);
+
+  const clock = new THREE.Clock();
+
+  function frame() {
+    requestAnimationFrame(frame);
+    const dt = Math.min(clock.getDelta(), 0.05);
+
+    // направление ввода относительно камеры
+    let ix = 0, iz = 0;
+    if (keys.KeyW || keys.ArrowUp) iz -= 1;
+    if (keys.KeyS || keys.ArrowDown) iz += 1;
+    if (keys.KeyA || keys.ArrowLeft) ix -= 1;
+    if (keys.KeyD || keys.ArrowRight) ix += 1;
+    const hasInput = (ix !== 0 || iz !== 0);
+    if (hasInput) { const l = Math.hypot(ix, iz); ix /= l; iz /= l; }
+
+    const fwdX = -Math.sin(camYaw), fwdZ = -Math.cos(camYaw);
+    const rgtX = Math.cos(camYaw), rgtZ = -Math.sin(camYaw);
+    const w = -iz;
+    const dirX = rgtX * ix + fwdX * w;
+    const dirZ = rgtZ * ix + fwdZ * w;
+
+    const running = keys.ShiftLeft || keys.ShiftRight;
+    const speed = running ? RUN : WALK;
+    const k = 1 - Math.exp(-12 * dt);
+    vel.x += (dirX * speed - vel.x) * k;
+    vel.y += (dirZ * speed - vel.y) * k;
+    if (!hasInput && vel.lengthSq() < 0.0004) vel.set(0, 0);
+
+    player.position.x += vel.x * dt;
+    player.position.z += vel.y * dt;
+
+    // разворот в сторону движения
+    if (hasInput) {
+      const target = Math.atan2(dirX, dirZ);
+      let d = target - player.rotation.y;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      player.rotation.y += d * (1 - Math.exp(-14 * dt));
+    }
+
+    // прыжок
+    if (onGround && keys.Space) { vy = JUMP; onGround = false; }
+    vy -= GRAVITY * dt;
+    player.position.y += vy * dt;
+    if (player.position.y <= 0) { player.position.y = 0; vy = 0; onGround = true; }
+
+    // анимация ходьбы
+    const hSpeed = vel.length();
+    const amp = Math.min(hSpeed / RUN, 1);
+    if (hSpeed > 0.15) walkPhase += dt * (4 + hSpeed * 1.5);
+    const swing = Math.sin(walkPhase) * 0.6 * amp;
+
+    if (!onGround) {
+      legL.rotation.x += (0.45 - legL.rotation.x) * 0.2;
+      legR.rotation.x += (-0.25 - legR.rotation.x) * 0.2;
+      armL.rotation.x += (-0.9 - armL.rotation.x) * 0.2;
+      armR.rotation.x += (-0.9 - armR.rotation.x) * 0.2;
+    } else {
+      legL.rotation.x = swing;
+      legR.rotation.x = -swing;
+      armL.rotation.x = -swing * 0.85;
+      armR.rotation.x = swing * 0.85;
+    }
+    body.position.y = onGround ? Math.abs(Math.sin(walkPhase)) * 0.035 * amp : 0;
+
+    // камера от третьего лица
+    const cp = Math.cos(camPitch);
+    camPos.set(
+      Math.sin(camYaw) * cp * camDist,
+      Math.sin(camPitch) * camDist + 0.9,
+      Math.cos(camYaw) * cp * camDist
+    ).add(player.position);
+    if (camPos.y < CAM_MIN_Y) camPos.y = CAM_MIN_Y;
+
+    if (!camInit) { camera.position.copy(camPos); camInit = true; }
+    else camera.position.lerp(camPos, 1 - Math.exp(-10 * dt));
+    if (camera.position.y < CAM_MIN_Y) camera.position.y = CAM_MIN_Y;
+
+    lookAt.lerp(
+      new THREE.Vector3(player.position.x, player.position.y + 1.3, player.position.z),
+      1 - Math.exp(-14 * dt)
+    );
+    // у самого верха «верх экрана» доворачивается вместе с мышью — вид строго сверху остаётся управляемым
+    const upT = Math.max(0, Math.min(1, (camPitch - 1.15) / (PITCH_MAX - 1.15)));
+    camera.up.set(-Math.sin(camYaw) * upT, 1 - upT, -Math.cos(camYaw) * upT).normalize();
+    camera.lookAt(lookAt);
+
+    // солнце и тень едут за игроком
+    sun.position.set(player.position.x + 18, 30, player.position.z + 12);
+    sunTarget.position.copy(player.position);
+
+    renderer.render(scene, camera);
+  }
+
+  frame();
+
+  // отладочный доступ (не влияет на игру)
+  window.__game = {
+    scene: scene, camera: camera, renderer: renderer, player: player,
+    get pitch() { return camPitch; }, get yaw() { return camYaw; }, get dist() { return camDist; }
+  };
+})();
+</script>
+</body>
+</html>
