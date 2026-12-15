@@ -156,13 +156,39 @@ def _save_meta(gid: str, meta: dict) -> None:
     tmp.replace(p)
 
 
-def _tree_stamp(root: Path) -> str:
-    h = hashlib.sha256()
+def _tree_snapshot(root: Path) -> dict[str, tuple[int, int]]:
+    snap: dict[str, tuple[int, int]] = {}
     for p in sorted(root.rglob("*")):
         if p.is_file():
             st = p.stat()
-            h.update(f"{p.relative_to(root)}|{st.st_size}|{st.st_mtime_ns}\n".encode())
+            snap[str(p.relative_to(root)).replace("\\", "/")] = (st.st_size, st.st_mtime_ns)
+    return snap
+
+
+def _tree_stamp(root: Path) -> str:
+    snap = _tree_snapshot(root)
+    h = hashlib.sha256()
+    h.update("\n".join(f"{k}|{v[0]}|{v[1]}" for k, v in snap.items()).encode())
     return h.hexdigest()
+
+
+# ─────────────────────────── логи правок ───────────────────────────
+# Каждая правка игры пишется строкой JSON в DATA_DIR/logs/edits.jsonl:
+# время, игра, запрос игрока, ответ агента, изменённые файлы, токены, сессия, ошибка.
+
+LOG_DIR = DATA_DIR / "logs"
+LOG_FILE = LOG_DIR / "edits.jsonl"
+
+
+def _log_event(ev: dict) -> None:
+    try:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": int(time.time()), "time": time.strftime("%Y-%m-%d %H:%M:%S")}
+        rec.update(ev)
+        with LOG_FILE.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def _next_number() -> int:
@@ -256,16 +282,22 @@ def _seed_question(text: str, meta: dict) -> str:
 def _run_hermes(gid: str, text: str) -> None:
     err = None
     changed = False
-    try:
-        meta = _load_meta(gid)
-        gamedir = GAMES_DIR / gid
-        before = _tree_stamp(gamedir)
+    reply = ""
+    tokens: dict = {}
+    new_sid = None
+    changed_files: list[str] = []
+    t0 = time.time()
+    meta = _load_meta(gid)
+    title = meta.get("title", "")
+    sess = _session_of(meta)
+    keep_session = bool(sess["id"]) \
+        and sess["edits"] < SESSION_MAX_EDITS \
+        and sess["last_input"] < SESSION_MAX_INPUT \
+        and (time.time() - sess["last_used"]) <= SESSION_IDLE_SEC
 
-        sess = _session_of(meta)
-        keep_session = bool(sess["id"]) \
-            and sess["edits"] < SESSION_MAX_EDITS \
-            and sess["last_input"] < SESSION_MAX_INPUT \
-            and (time.time() - sess["last_used"]) <= SESSION_IDLE_SEC
+    try:
+        gamedir = GAMES_DIR / gid
+        before = _tree_snapshot(gamedir)
 
         question = text if keep_session else _seed_question(text, meta)
         cmd = [
@@ -325,7 +357,9 @@ def _run_hermes(gid: str, text: str) -> None:
         if reply is None or (code not in (0, None) and not reply.strip()):
             raise RuntimeError(out.strip()[-1200:] or f"hermes завершился с кодом {proc.returncode}")
 
-        changed = _tree_stamp(gamedir) != before
+        after = _tree_snapshot(gamedir)
+        changed_files = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+        changed = bool(changed_files)
         now = int(time.time())
         meta = _load_meta(gid)
         new_sid = sid or (sess["id"] if keep_session else None)
@@ -356,6 +390,21 @@ def _run_hermes(gid: str, text: str) -> None:
             _save_meta(gid, meta)
         except Exception:
             pass
+
+    _log_event({
+        "event": "edit",
+        "game": gid,
+        "title": title,
+        "prompt": text,
+        "reply": (reply or "").strip()[:2000],
+        "changed": bool(changed),
+        "files": changed_files,
+        "new_session": not keep_session,
+        "session_id": new_sid or (sess["id"] if keep_session else None),
+        "tokens": tokens,
+        "duration_ms": int((time.time() - t0) * 1000),
+        "error": err,
+    })
 
     with JOBS_LOCK:
         JOBS[gid] = {"running": False, "error": err, "changed": bool(changed),
@@ -482,6 +531,7 @@ async def api_create_game(request: Request):
         "chat": [],
     }
     _save_meta(gid, meta)
+    _log_event({"event": "create", "game": gid, "title": meta["title"], "user": current_user(request)})
     return {"id": gid, "title": meta["title"]}
 
 
@@ -493,8 +543,13 @@ async def api_delete_game(gid: str, request: Request):
         if JOBS.get(gid, {}).get("running"):
             raise HTTPException(status_code=409, detail="агент ещё работает над этой игрой")
         JOBS.pop(gid, None)
+    try:
+        title = _load_meta(gid).get("title", "")
+    except HTTPException:
+        title = ""
     shutil.rmtree(GAMES_DIR / gid, ignore_errors=True)
     _meta_path(gid).unlink(missing_ok=True)
+    _log_event({"event": "delete", "game": gid, "title": title, "user": current_user(request)})
     return {"ok": True}
 
 

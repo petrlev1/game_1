@@ -61,4 +61,9 @@ if [ "$PRUNE" = "1" ]; then
   done
 fi
 
+# лог правок с сервера (если он уже есть) — копия в games/edits.jsonl, для локального просмотра
+if scp -o BatchMode=yes -q "$HOST:/srv/gamedata/logs/edits.jsonl" "$DEST/edits.jsonl" 2>/dev/null; then
+  echo "  лог правок -> games/edits.jsonl ($(wc -l < "$DEST/edits.jsonl" | tr -d ' ') строк)"
+fi
+
 echo "готово: $DEST"

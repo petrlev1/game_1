@@ -70,6 +70,17 @@ hub/sync_games.sh   забрать созданные игры с Чебы в л
 Плашка скрывается кнопкой ✕ (кнопка «ИИ 🔧» в правом нижнем углу возвращает её), состояние
 помнится в localStorage; iframe при этом занимает весь экран.
 
+### Логи правок
+
+Каждая правка игры пишется строкой JSON в `DATA_DIR/logs/edits.jsonl` (на сервере это
+`/srv/gamedata/logs/edits.jsonl`, локально — `hub/local/gamedata/logs/edits.jsonl`). Поля:
+`time`/`ts`, `event` (`edit` — правка, `create` — создание игры, `delete` — удаление), `game`
+(id), `title`, `prompt` (запрос игрока), `reply` (ответ агента), `changed`, `files` (какие файлы
+изменились), `new_session`, `session_id`, `tokens` (`input`/`output`/`cache_read`/`total`),
+`duration_ms`, `error`. Создание и удаление игр пишутся туда же (с полем `user`).
+
+`hub/sync_games.sh` заодно тянет серверный лог в `games/edits.jsonl`.
+
 ### Локальный запуск витрины
 
 ```
