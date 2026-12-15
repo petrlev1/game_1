@@ -1,3 +1,6 @@
 Thumbs.db
 .DS_Store
 desktop.ini
+# созданные через витрину игры (зеркало /srv/games с Чебы) — в git не идут
+games/
+

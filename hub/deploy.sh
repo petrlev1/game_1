@@ -14,3 +14,8 @@ scp -o BatchMode=yes -q "$ROOT/index.html" "$ROOT/three.min.js" "$ROOT/hub/AGENT
 
 echo "== remote deploy (sudo) =="
 ssh -t "$HOST" "sudo bash /home/cheba/gamehub/deploy_hub.sh"
+
+if [ "${NO_SYNC:-0}" != "1" ]; then
+  echo "== локальная копия созданных игр =="
+  bash "$ROOT/hub/sync_games.sh"
+fi
