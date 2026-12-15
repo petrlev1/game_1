@@ -42,13 +42,23 @@
 
   /* витрина */
   #hubView header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
-  #create { margin: 28px 0 22px; }
+  #createForm { display: flex; gap: 10px; align-items: stretch; margin: 28px 0 22px; flex-wrap: wrap; }
+  #newTitle {
+    font: inherit; font-size: 16px; color: var(--text); background: var(--panel);
+    border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px;
+    outline: none; flex: 1; min-width: 220px;
+  }
+  #newTitle:focus { border-color: var(--accent); }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
   .card {
     background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
     padding: 16px; display: flex; flex-direction: column; gap: 12px;
   }
-  .card h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  .card h2 { margin: 0; font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+  .card input.rename {
+    font: inherit; font-size: 16px; font-weight: 600; color: var(--text); background: var(--bg);
+    border: 1px solid var(--accent); border-radius: 8px; padding: 4px 8px; width: 100%; outline: none;
+  }
   .card .when { color: var(--muted); font-size: 13px; margin: 0; }
   .card .row { display: flex; gap: 8px; margin-top: auto; }
   .card a {
@@ -58,6 +68,8 @@
   .card a:hover { background: var(--accent-d); }
   .card .del { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 9px 12px; }
   .card .del:hover { color: var(--danger); border-color: var(--danger); }
+  .card button.ren { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 8px 11px; display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+  .card button.ren:hover { color: var(--text); border-color: #3a4a5a; }
   .badge-run { display: inline-block; font-size: 12px; color: var(--accent); margin-left: 6px; }
   [hidden] { display: none !important; }
 </style>
@@ -83,7 +95,10 @@
       </div>
       <button id="logout" class="ghost" type="button">Выйти</button>
     </header>
-    <button id="create" class="primary big" type="button">＋ Создать игру</button>
+    <form id="createForm">
+      <input id="newTitle" maxlength="60" placeholder="Название новой игры (необязательно)" autocomplete="off">
+      <button id="create" class="primary big" type="submit">＋ Создать игру</button>
+    </form>
     <div id="list" class="grid"></div>
     <p id="empty" class="muted" hidden>Игр пока нет — нажми «Создать игру».</p>
   </section>
@@ -111,6 +126,32 @@
   function fmtDate(ts) {
     try { return new Date(ts * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); }
     catch (e) { return ''; }
+  }
+
+  function startRename(hEl, g) {
+    const inp = document.createElement('input');
+    inp.className = 'rename';
+    inp.maxLength = 60;
+    inp.value = g.title;
+    hEl.replaceWith(inp);
+    inp.focus();
+    inp.select();
+    let done = false;
+    async function finish(save) {
+      if (done) return;
+      done = true;
+      const title = inp.value.trim();
+      if (save && title && title !== g.title) {
+        try { await api('/api/games/' + g.id, { method: 'PATCH', body: JSON.stringify({ title }) }); }
+        catch (e) { alert(e.message); }
+      }
+      loadGames();
+    }
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    });
+    inp.addEventListener('blur', () => finish(true));
   }
 
   async function loadGames() {
@@ -144,6 +185,14 @@
       open.href = '/game/' + g.id;
       open.textContent = 'Открыть';
       row.appendChild(open);
+
+      const ren = document.createElement('button');
+      ren.className = 'ren';
+      ren.type = 'button';
+      ren.title = 'Переименовать';
+      ren.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+      ren.addEventListener('click', () => startRename(h, g));
+      row.appendChild(ren);
 
       const del = document.createElement('button');
       del.className = 'del';
@@ -193,12 +242,14 @@
     show('login');
   });
 
-  $('#create').addEventListener('click', async () => {
+  $('#createForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
     const btn = $('#create');
+    const title = $('#newTitle').value.trim();
     btn.disabled = true;
     btn.textContent = 'Создаю…';
     try {
-      const res = await api('/api/games', { method: 'POST', body: '{}' });
+      const res = await api('/api/games', { method: 'POST', body: JSON.stringify({ title }) });
       location.href = '/game/' + res.id;
       return;
     } catch (ex) {

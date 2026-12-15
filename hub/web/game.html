@@ -226,6 +226,7 @@
     activity = '';
     try {
       const data = await api('/api/games/' + gid + '/chat');
+      if (data.title) document.title = data.title + ' — Открытый мир';
       lastChat = data.chat || [];
       if (!st.error) renderLast();
     } catch (e) { /* ignore */ }
@@ -284,6 +285,7 @@
     try { if (localStorage.getItem('gh_hidden') === '1') setPanelHidden(true); } catch (e) { /* ignore */ }
     try {
       const data = await api('/api/games/' + gid + '/chat');
+      if (data.title) document.title = data.title + ' — Открытый мир';
       lastChat = data.chat || [];
       renderLast();
       if (data.running) { setBusy(true); startTicker(); poll(); }

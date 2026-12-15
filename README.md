@@ -74,10 +74,15 @@ hub/sync_games.sh   забрать созданные игры с Чебы в л
 
 Каждая правка игры пишется строкой JSON в `DATA_DIR/logs/edits.jsonl` (на сервере это
 `/srv/gamedata/logs/edits.jsonl`, локально — `hub/local/gamedata/logs/edits.jsonl`). Поля:
-`time`/`ts`, `event` (`edit` — правка, `create` — создание игры, `delete` — удаление), `game`
+`time`/`ts`, `event` (`edit` — правка, `create` — создание игры, `rename` — переименование,
+`delete` — удаление), `game`
 (id), `title`, `prompt` (запрос игрока), `reply` (ответ агента), `changed`, `files` (какие файлы
 изменились), `new_session`, `session_id`, `tokens` (`input`/`output`/`cache_read`/`total`),
-`duration_ms`, `error`. Создание и удаление игр пишутся туда же (с полем `user`).
+`duration_ms`, `error`. Создание, переименование и удаление игр пишутся туда же (с полем `user`).
+
+Имя игры задаётся при создании (поле рядом с «Создать игру»; пусто — «Игра #N») и меняется в
+карточке на витрине кнопкой ✏ (инлайн-поле: Enter — сохранить, Esc — отмена);
+`PATCH /api/games/<id>` с `{"title": "..."}`.
 
 `hub/sync_games.sh` заодно тянет серверный лог в `games/edits.jsonl`.
 

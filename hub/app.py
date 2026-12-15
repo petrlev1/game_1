@@ -511,7 +511,7 @@ async def api_games(request: Request):
 async def api_create_game(request: Request):
     require_user(request)
     body = await _json(request)
-    title = str(body.get("title") or "").strip()[:60]
+    title = " ".join(str(body.get("title") or "").split())[:60]
 
     gid = secrets.token_hex(4)
     while (GAMES_DIR / gid).exists() or _meta_path(gid).exists():
@@ -533,6 +533,25 @@ async def api_create_game(request: Request):
     _save_meta(gid, meta)
     _log_event({"event": "create", "game": gid, "title": meta["title"], "user": current_user(request)})
     return {"id": gid, "title": meta["title"]}
+
+
+@app.patch("/api/games/{gid}")
+async def api_rename_game(gid: str, request: Request):
+    """Переименовать игру: {"title": "Новое название"}."""
+    require_user(request)
+    _check_gid(gid)
+    body = await _json(request)
+    title = " ".join(str(body.get("title") or "").split())[:60]
+    if not title:
+        raise HTTPException(status_code=400, detail="пустое название")
+    meta = _load_meta(gid)
+    old = meta.get("title", "")
+    if title != old:
+        meta["title"] = title
+        meta["updated"] = int(time.time())
+        _save_meta(gid, meta)
+        _log_event({"event": "rename", "game": gid, "old": old, "title": title, "user": current_user(request)})
+    return {"id": gid, "title": title}
 
 
 @app.delete("/api/games/{gid}")
