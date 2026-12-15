@@ -9,14 +9,14 @@
     color-scheme: dark;
     --bg: #0f1419; --panel: #161d25; --panel2: #1f2832; --line: #27333f;
     --text: #e7edf2; --muted: #8fa1b0; --accent: #57b947; --accent-d: #3d9a30;
-    --danger: #e0706b;
+    --danger: #e0706b; --busy: #e8c14a;
   }
   * { box-sizing: border-box; }
   html, body { margin: 0; height: 100%; overflow: hidden; }
-  body { background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  body { background: #000; color: var(--text); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
 
-  #app { display: flex; height: 100vh; }
-  #stage { position: relative; flex: 1; min-width: 0; background: #000; }
+  #app { position: relative; height: 100vh; overflow: hidden; }
+  #stage { position: absolute; inset: 0; background: #000; }
   #frame { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
   #back {
     position: absolute; left: 12px; top: 12px; z-index: 3;
@@ -26,58 +26,62 @@
   }
   #back:hover { background: rgba(15, 20, 25, .85); }
 
-  #panel {
-    width: 380px; height: 100vh; display: flex; flex-direction: column;
-    background: var(--panel); border-left: 1px solid var(--line);
+  /* ИИ-правки: горизонтальная плашка внизу экрана */
+  #bar {
+    position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%);
+    z-index: 4; width: min(980px, calc(100% - 28px));
+    display: flex; flex-direction: column; gap: 8px;
+    padding: 10px 12px 12px; border-radius: 16px;
+    background: rgba(22, 29, 37, .92); border: 1px solid var(--line);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, .5); backdrop-filter: blur(6px);
   }
-  #panelHead {
-    display: flex; align-items: center; justify-content: space-between; gap: 10px;
-    padding: 12px 12px 12px 16px; border-bottom: 1px solid var(--line);
-  }
-  #panelHead .t { font-weight: 600; }
-  #gtitle { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: 6px; }
-  button.icon {
-    background: transparent; color: var(--muted); border: 1px solid var(--line);
-    border-radius: 8px; width: 30px; height: 30px; cursor: pointer; font: inherit; line-height: 1;
-  }
-  button.icon:hover { color: var(--text); border-color: #3a4a5a; }
+  #barTop { display: flex; align-items: flex-start; gap: 10px; }
+  #barState { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--muted); flex: none; max-width: 170px; margin-top: 1px; }
+  #status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #5c6b7a; flex: none; }
+  .dot.busy { background: var(--busy); animation: pulse 1s ease-in-out infinite; }
+  .dot.ok { background: var(--accent); }
+  .dot.err { background: var(--danger); }
+  @keyframes pulse { 50% { opacity: .3; } }
 
-  #log { flex: 1; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-  .empty { color: var(--muted); font-size: 13.5px; line-height: 1.5; }
-  .msg {
-    max-width: 94%; padding: 9px 12px; border-radius: 11px;
-    font-size: 14px; white-space: pre-wrap; word-break: break-word;
+  #barChange { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+  #changeLabel { font-size: 10.5px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); }
+  #changeText {
+    font-size: 13px; color: var(--text); white-space: pre-line;
+    overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
   }
-  .msg.user { align-self: flex-end; background: #2c4f8f; color: #fff; border-bottom-right-radius: 4px; }
-  .msg.ai { align-self: flex-start; background: var(--panel2); border: 1px solid var(--line); border-bottom-left-radius: 4px; }
-  .msg .tag { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }
-  .msg.err { align-self: stretch; background: rgba(224, 112, 107, .12); border: 1px solid rgba(224, 112, 107, .45); color: var(--danger); max-width: none; font-size: 13px; }
+  #changeText.err { color: var(--danger); }
 
-  #form { padding: 10px 12px 12px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
+  #form { display: flex; align-items: flex-end; gap: 8px; }
   #input {
-    width: 100%; resize: none; font: inherit; color: var(--text);
+    flex: 1; min-width: 0; width: auto; resize: none; font: inherit; font-size: 14px; color: var(--text);
     background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
-    padding: 9px 11px; outline: none; min-height: 70px;
+    padding: 8px 10px; outline: none; min-height: 38px; max-height: 96px; line-height: 1.35;
   }
   #input:focus { border-color: var(--accent); }
   #input:disabled { opacity: .6; }
-  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-  #status { color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
   #send {
-    font: inherit; font-weight: 600; cursor: pointer; border: 0; border-radius: 9px;
-    padding: 9px 16px; background: var(--accent); color: #0b1608;
+    flex: none; font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; border: 0; border-radius: 10px;
+    padding: 9px 14px; background: var(--accent); color: #0b1608; white-space: nowrap;
   }
   #send:hover { background: var(--accent-d); }
   #send:disabled { opacity: .55; cursor: default; }
 
+  button.icon {
+    background: transparent; color: var(--muted); border: 1px solid var(--line); flex: none;
+    border-radius: 8px; width: 28px; height: 28px; cursor: pointer; font: inherit; line-height: 1;
+  }
+  button.icon:hover { color: var(--text); border-color: #3a4a5a; }
+
   .fab {
-    position: fixed; right: 16px; top: 16px; z-index: 6; display: none;
-    font: inherit; font-weight: 600; cursor: pointer; border: 0; border-radius: 9px;
-    padding: 9px 14px; background: var(--accent); color: #0b1608;
+    position: absolute; right: 16px; bottom: 14px; z-index: 6; display: none;
+    font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; border: 0; border-radius: 12px;
+    padding: 10px 14px; background: var(--accent); color: #0b1608;
+    box-shadow: 0 6px 20px rgba(0, 0, 0, .45);
   }
 
-  @media (max-width: 860px) {
-    #panel { position: fixed; right: 0; top: 0; z-index: 5; width: min(100vw, 380px); box-shadow: -8px 0 30px rgba(0, 0, 0, .5); }
+  @media (max-width: 520px) {
+    #barState { max-width: 110px; }
   }
 </style>
 </head>
@@ -88,23 +92,22 @@
     <a id="back" href="/">← Игры</a>
   </div>
 
-  <aside id="panel">
-    <div id="panelHead">
-      <div><span class="t">ИИ-правки</span><span id="gtitle"></span></div>
-      <button id="hide" class="icon" type="button" title="Свернуть панель">✕</button>
-    </div>
-    <div id="log"></div>
-    <form id="form">
-      <textarea id="input" rows="3" maxlength="4000"
-        placeholder="Например: добавь деревья и камни, сделай небо голубым…"></textarea>
-      <div class="row">
-        <span id="status"></span>
-        <button id="send" type="submit">Отправить</button>
+  <div id="bar">
+    <div id="barTop">
+      <div id="barState"><span id="dot" class="dot"></span><span id="status">готов</span></div>
+      <div id="barChange">
+        <span id="changeLabel">ИИ-правки</span>
+        <span id="changeText"></span>
       </div>
+      <button id="hide" class="icon" type="button" title="Скрыть панель (освободить место игре)">✕</button>
+    </div>
+    <form id="form">
+      <textarea id="input" rows="1" maxlength="4000" placeholder="Что поменять в игре?" title="Enter — отправить, Shift+Enter — новая строка"></textarea>
+      <button id="send" type="submit">Отправить</button>
     </form>
-  </aside>
+  </div>
 
-  <button id="show" class="fab" type="button">ИИ</button>
+  <button id="show" class="fab" type="button">ИИ 🔧</button>
 </div>
 
 <script>
@@ -113,15 +116,17 @@
   const $ = (s) => document.querySelector(s);
   const gid = location.pathname.split('/').filter(Boolean).pop();
   const frame = $('#frame');
-  const log = $('#log');
   const form = $('#form');
   const input = $('#input');
   const sendBtn = $('#send');
   const statusEl = $('#status');
+  const dotEl = $('#dot');
+  const chLabel = $('#changeLabel');
+  const chText = $('#changeText');
   const showBtn = $('#show');
-  const panel = $('#panel');
+  const bar = $('#bar');
 
-  let busy = false, startedAt = 0, tickTimer = null;
+  let busy = false, startedAt = 0, tickTimer = null, activity = '', lastChat = [];
 
   async function api(path, options) {
     const res = await fetch(path, Object.assign({ credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } }, options || {}));
@@ -136,41 +141,41 @@
     frame.src = '/g/' + encodeURIComponent(gid) + '/index.html?v=' + Date.now();
   }
 
-  function addMsg(role, text, tag) {
-    const d = document.createElement('div');
-    d.className = 'msg ' + (role === 'user' ? 'user' : 'ai');
-    d.textContent = text;
-    if (tag) {
-      const t = document.createElement('span');
-      t.className = 'tag';
-      t.textContent = tag;
-      d.appendChild(t);
+  function fmtTime(ts) {
+    try { return new Date(ts * 1000).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }); }
+    catch (e) { return ''; }
+  }
+
+  function setState(kind, text) {
+    dotEl.className = 'dot' + (kind ? ' ' + kind : '');
+    statusEl.textContent = text;
+    statusEl.title = text;
+  }
+
+  function setChange(label, text, isErr) {
+    chLabel.textContent = label;
+    chText.textContent = text;
+    chText.className = isErr ? 'err' : '';
+    chText.title = text;
+  }
+
+  /* В плашке — только последнее изменение (ответ агента), без всей переписки */
+  function renderLast() {
+    let ai = null;
+    for (let i = lastChat.length - 1; i >= 0; i--) {
+      if (lastChat[i].role === 'assistant') { ai = lastChat[i]; break; }
     }
-    log.appendChild(d);
-    log.scrollTop = log.scrollHeight;
-    return d;
-  }
-
-  function showHint() {
-    log.textContent = '';
-    const p = document.createElement('p');
-    p.className = 'empty';
-    p.textContent = 'Напиши, что поменять в игре, — Hermes на сервере поправит файлы, и игра перезагрузится. Он помнит контекст этого диалога.';
-    log.appendChild(p);
-  }
-
-  function renderChat(list) {
-    log.textContent = '';
-    if (!list.length) { showHint(); return; }
-    for (const m of list) addMsg(m.role, m.text, m.role === 'assistant' && m.changed ? 'файлы изменены · игра перезагружена' : '');
+    if (!ai) {
+      setChange('ИИ-правки', 'Напиши, что поменять в игре, — Hermes поправит файлы, и игра перезагрузится.', false);
+      return;
+    }
+    let text = ai.text;
+    if (ai.changed) text += '\nфайлы изменены · игра обновлена' + (ai.ts ? ' · ' + fmtTime(ai.ts) : '');
+    setChange(ai.changed ? 'Последние изменения' : 'Последний ответ', text, false);
   }
 
   function showError(text) {
-    const d = document.createElement('div');
-    d.className = 'msg err';
-    d.textContent = 'Ошибка: ' + text;
-    log.appendChild(d);
-    log.scrollTop = log.scrollHeight;
+    setChange('Ошибка', text, true);
   }
 
   function setBusy(v) {
@@ -181,7 +186,7 @@
 
   function tick() {
     const s = Math.floor((Date.now() - startedAt) / 1000);
-    statusEl.textContent = 'Hermes думает… ' + s + ' с';
+    setState('busy', (activity || 'агент работает') + ' · ' + s + ' с');
   }
   function startTicker() {
     startedAt = Date.now();
@@ -194,35 +199,45 @@
     tickTimer = null;
   }
 
+  function autoGrow() {
+    input.style.height = 'auto';
+    input.style.height = Math.min(input.scrollHeight, 96) + 'px';
+  }
+
   async function poll() {
     let st;
     try {
       st = await api('/api/games/' + gid + '/status');
     } catch (e) {
       if (String(e.message) === 'нужен вход') return;
-      statusEl.textContent = 'связь потеряна, пробую снова…';
+      setState('', 'связь потеряна, пробую снова…');
       setTimeout(poll, 3000);
       return;
     }
-    if (st.running) { setTimeout(poll, 1500); return; }
+    if (st.running) {
+      if (st.activity && st.activity !== activity) { activity = st.activity; if (tickTimer) tick(); }
+      if (!tickTimer) startTicker();
+      setTimeout(poll, 1200);
+      return;
+    }
 
     stopTicker();
     setBusy(false);
+    activity = '';
     try {
       const data = await api('/api/games/' + gid + '/chat');
-      if (data.title) $('#gtitle').textContent = '· ' + data.title;
-      renderChat(data.chat);
+      lastChat = data.chat || [];
+      if (!st.error) renderLast();
     } catch (e) { /* ignore */ }
 
     if (st.error) {
-      statusEl.textContent = 'ошибка';
-      statusEl.title = st.error;
-      showError(st.error.slice(0, 600));
+      setState('err', 'ошибка');
+      showError(String(st.error).slice(0, 600));
     } else if (st.changed) {
-      statusEl.textContent = 'игра обновлена';
+      setState('ok', 'игра обновлена');
       loadGame();
     } else {
-      statusEl.textContent = 'готово';
+      setState('ok', 'готов');
     }
   }
 
@@ -231,26 +246,24 @@
     const text = input.value.trim();
     if (!text || busy) return;
 
-    const hint = log.querySelector('.empty');
-    if (hint) hint.remove();
-
     setBusy(true);
     input.value = '';
-    statusEl.textContent = '';
-    statusEl.title = '';
-    addMsg('user', text);
+    autoGrow();
+    activity = '';
+    startTicker();
 
     try {
       await api('/api/games/' + gid + '/chat', { method: 'POST', body: JSON.stringify({ text }) });
     } catch (err) {
+      stopTicker();
       setBusy(false);
-      statusEl.textContent = err.message;
+      setState('err', err.message);
       return;
     }
-    startTicker();
     poll();
   });
 
+  input.addEventListener('input', autoGrow);
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -258,26 +271,26 @@
     }
   });
 
-  $('#hide').addEventListener('click', () => {
-    panel.style.display = 'none';
-    showBtn.style.display = 'block';
-  });
-  showBtn.addEventListener('click', () => {
-    panel.style.display = '';
-    showBtn.style.display = 'none';
-    input.focus();
-  });
+  function setPanelHidden(hidden) {
+    bar.style.display = hidden ? 'none' : '';
+    showBtn.style.display = hidden ? 'block' : 'none';
+    try { localStorage.setItem('gh_hidden', hidden ? '1' : '0'); } catch (e) { /* ignore */ }
+  }
+  $('#hide').addEventListener('click', () => setPanelHidden(true));
+  showBtn.addEventListener('click', () => { setPanelHidden(false); input.focus(); });
 
   (async function init() {
     loadGame();
+    try { if (localStorage.getItem('gh_hidden') === '1') setPanelHidden(true); } catch (e) { /* ignore */ }
     try {
       const data = await api('/api/games/' + gid + '/chat');
-      $('#gtitle').textContent = '· ' + data.title;
-      renderChat(data.chat);
+      lastChat = data.chat || [];
+      renderLast();
       if (data.running) { setBusy(true); startTicker(); poll(); }
-      else if (data.error) { statusEl.textContent = 'ошибка'; statusEl.title = data.error; showError(data.error.slice(0, 600)); }
+      else if (data.error) { setState('err', 'ошибка'); showError(String(data.error).slice(0, 600)); }
+      else setState('ok', 'готов');
     } catch (e) {
-      if (String(e.message) !== 'нужен вход') showHint();
+      if (String(e.message) !== 'нужен вход') renderLast();
     }
   })();
 })();

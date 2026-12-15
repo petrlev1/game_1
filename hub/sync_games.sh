@@ -40,6 +40,7 @@ else
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))
 m["session_id"] = None
+m["session"] = None
 json.dump(m, open(sys.argv[2], "w", encoding="utf-8"), ensure_ascii=False, indent=1)
 PY
       fi

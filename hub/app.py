@@ -47,6 +47,13 @@ HERMES_TIMEOUT = 900          # сек на один заход агента
 MAX_TEXT = 4000
 GID_RE = re.compile(r"^[0-9a-f]{8}$")
 
+# Сессия Hermes на игру: продолжаем (--resume), пока она «свежая» и небольшая,
+# иначе начинаем новую и кладём в первый запрос сводку прошлых правок.
+SESSION_MAX_EDITS = 6            # правок в одной сессии, потом — новая сессия
+SESSION_MAX_INPUT = 100_000      # токенов входа в последнем заходе — порог для новой сессии
+SESSION_IDLE_SEC = 12 * 3600     # сессия простаивала дольше — начинаем новую
+SESSION_SEED_REPLIES = 4         # сколько последних ответов агента передать в сводке
+
 app = FastAPI(title="gamehub", docs_url=None, redoc_url=None, openapi_url=None)
 
 JOBS: dict[str, dict] = {}
@@ -173,8 +180,9 @@ def _next_number() -> int:
 
 # ─────────────────────────── запуск Hermes ───────────────────────────
 
-def _parse_stream(out: str) -> tuple[str | None, str | None, int | None]:
+def _parse_stream(out: str) -> tuple[str | None, str | None, int | None, dict]:
     reply = session_id = code = None
+    tokens: dict = {}
     for line in out.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -187,7 +195,62 @@ def _parse_stream(out: str) -> tuple[str | None, str | None, int | None]:
             reply = ev.get("text") or ""
             session_id = ev.get("session_id") or session_id
             code = ev.get("exit_code")
-    return reply, session_id, code
+            if isinstance(ev.get("tokens"), dict):
+                tokens = ev["tokens"]
+    return reply, session_id, code, tokens
+
+
+def _activity_from_event(ev: dict) -> str | None:
+    """Что агент делает прямо сейчас — по событиям tool_use из stream-json."""
+    if ev.get("type") != "tool_use":
+        return None
+    name = str(ev.get("name") or "")
+    inp = ev.get("input")
+    if not isinstance(inp, dict):
+        inp = {}
+    path = str(inp.get("path") or inp.get("file_path") or "").strip()
+    if name == "read_file":
+        return f"читает {path}" if path else "читает файлы игры"
+    if name in ("patch", "edit_file"):
+        return f"правит {path}" if path else "правит файлы игры"
+    if name == "write_file":
+        return f"пишет {path}" if path else "пишет файл"
+    if name == "search_files":
+        return "ищет нужные места в файлах"
+    return f"использует {name}" if name else None
+
+
+def _set_activity(gid: str, text: str) -> None:
+    with JOBS_LOCK:
+        if gid in JOBS:
+            JOBS[gid]["activity"] = text
+
+
+def _session_of(meta: dict) -> dict:
+    """Состояние сессии Hermes: id, число правок, токены и время последнего захода."""
+    s = meta.get("session")
+    if isinstance(s, dict):
+        return {
+            "id": s.get("id"),
+            "edits": int(s.get("edits") or 0),
+            "last_input": int(s.get("last_input") or 0),
+            "last_used": int(s.get("last_used") or 0),
+        }
+    return {"id": meta.get("session_id"), "edits": 0, "last_input": 0,
+            "last_used": int(meta.get("updated") or meta.get("created") or 0)}
+
+
+def _seed_question(text: str, meta: dict) -> str:
+    """Первый запрос новой сессии: краткая сводка прошлых правок (только ответы агента)."""
+    prev = [str(m.get("text") or "").strip() for m in meta.get("chat", [])
+            if m.get("role") == "assistant" and str(m.get("text") or "").strip()]
+    prev = prev[-SESSION_SEED_REPLIES:]
+    if not prev:
+        return text
+    lines = "\n".join("- " + t[:300].replace("\n", " ") for t in prev)
+    return ("Продолжаем работу над той же игрой (это новая сессия, прошлый диалог сжат).\n"
+            "Что уже было сделано раньше — последние правки:\n" + lines +
+            "\n\nНовая просьба игрока:\n" + text)
 
 
 def _run_hermes(gid: str, text: str) -> None:
@@ -198,14 +261,21 @@ def _run_hermes(gid: str, text: str) -> None:
         gamedir = GAMES_DIR / gid
         before = _tree_stamp(gamedir)
 
+        sess = _session_of(meta)
+        keep_session = bool(sess["id"]) \
+            and sess["edits"] < SESSION_MAX_EDITS \
+            and sess["last_input"] < SESSION_MAX_INPUT \
+            and (time.time() - sess["last_used"]) <= SESSION_IDLE_SEC
+
+        question = text if keep_session else _seed_question(text, meta)
         cmd = [
-            HERMES_BIN, "chat", "-Q", "-q", text,
+            HERMES_BIN, "chat", "-Q", "-q", question,
             "--in", str(gamedir), "-t", "file", "--yolo",
             "--max-turns", "40",
             "--format", "stream-json",
         ]
-        if meta.get("session_id"):
-            cmd += ["--resume", meta["session_id"]]
+        if keep_session:
+            cmd += ["--resume", sess["id"]]
 
         env = dict(os.environ)
         if HERMES_HOME:
@@ -213,32 +283,83 @@ def _run_hermes(gid: str, text: str) -> None:
             env["PATH"] = HERMES_HOME + "/.local/bin:" + env.get("PATH", "")
         env["PYTHONUNBUFFERED"] = "1"
 
-        proc = subprocess.run(
-            cmd, cwd=str(gamedir), env=env, capture_output=True, text=True,
-            timeout=HERMES_TIMEOUT,
+        _set_activity(gid, "думает…")
+        out_lines: list[str] = []
+        timed_out = False
+        proc = subprocess.Popen(
+            cmd, cwd=str(gamedir), env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
         )
-        reply, sid, code = _parse_stream(proc.stdout)
+
+        def _kill() -> None:
+            nonlocal timed_out
+            timed_out = True
+            try:
+                proc.kill()
+            except Exception:
+                pass
+
+        timer = threading.Timer(HERMES_TIMEOUT, _kill)
+        timer.start()
+        try:
+            for line in proc.stdout:  # type: ignore[union-attr]
+                out_lines.append(line)
+                s = line.strip()
+                if s.startswith("{"):
+                    try:
+                        ev = json.loads(s)
+                    except Exception:
+                        continue
+                    if isinstance(ev, dict):
+                        act = _activity_from_event(ev)
+                        if act:
+                            _set_activity(gid, act)
+            proc.wait()
+        finally:
+            timer.cancel()
+        if timed_out:
+            raise subprocess.TimeoutExpired(cmd, HERMES_TIMEOUT)
+
+        out = "".join(out_lines)
+        reply, sid, code, tokens = _parse_stream(out)
         if reply is None or (code not in (0, None) and not reply.strip()):
-            tail = ((proc.stderr or "") + "\n" + (proc.stdout or "")).strip()[-1200:]
-            raise RuntimeError(tail or f"hermes завершился с кодом {proc.returncode}")
+            raise RuntimeError(out.strip()[-1200:] or f"hermes завершился с кодом {proc.returncode}")
 
         changed = _tree_stamp(gamedir) != before
+        now = int(time.time())
         meta = _load_meta(gid)
-        if sid:
-            meta["session_id"] = sid
+        new_sid = sid or (sess["id"] if keep_session else None)
+        meta["session"] = {
+            "id": new_sid,
+            "edits": sess["edits"] + 1 if keep_session else 1,
+            "last_input": int(tokens.get("input") or 0),
+            "last_output": int(tokens.get("output") or 0),
+            "last_used": now,
+        }
+        meta["session_id"] = new_sid
         meta["chat"].append({
             "role": "assistant", "text": reply.strip(),
-            "ts": int(time.time()), "changed": bool(changed),
+            "ts": now, "changed": bool(changed),
         })
-        meta["updated"] = int(time.time())
+        meta["updated"] = now
         _save_meta(gid, meta)
     except subprocess.TimeoutExpired:
         err = "агент не уложился в отведённое время"
     except Exception as e:  # noqa: BLE001
         err = str(e)[:1500] or e.__class__.__name__
 
+    if err:
+        try:  # после ошибки следующая попытка начнёт сессию заново
+            meta = _load_meta(gid)
+            meta["session"] = {}
+            meta["session_id"] = None
+            _save_meta(gid, meta)
+        except Exception:
+            pass
+
     with JOBS_LOCK:
-        JOBS[gid] = {"running": False, "error": err, "changed": bool(changed), "finished": time.time()}
+        JOBS[gid] = {"running": False, "error": err, "changed": bool(changed),
+                     "finished": time.time(), "activity": None}
 
 
 # ─────────────────────────── страницы ───────────────────────────
@@ -357,6 +478,7 @@ async def api_create_game(request: Request):
         "created": now,
         "updated": now,
         "session_id": None,
+        "session": None,
         "chat": [],
     }
     _save_meta(gid, meta)
@@ -410,7 +532,8 @@ async def api_chat_send(gid: str, request: Request):
     with JOBS_LOCK:
         if JOBS.get(gid, {}).get("running"):
             raise HTTPException(status_code=409, detail="агент ещё работает")
-        JOBS[gid] = {"running": True, "error": None, "changed": False, "started": time.time()}
+        JOBS[gid] = {"running": True, "error": None, "changed": False,
+                     "started": time.time(), "activity": "думает…"}
 
     meta = _load_meta(gid)
     meta["chat"].append({"role": "user", "text": text, "ts": int(time.time())})
@@ -429,6 +552,7 @@ async def api_chat_status(gid: str, request: Request):
         j = dict(JOBS.get(gid) or {})
     return {
         "running": bool(j.get("running")),
+        "activity": j.get("activity") if j.get("running") else None,
         "error": None if j.get("running") else j.get("error"),
         "changed": bool(j.get("changed")),
     }
