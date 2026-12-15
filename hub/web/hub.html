@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Открытый мир — игры</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0f1419; --panel: #161d25; --panel2: #1d2630; --line: #27333f;
+    --text: #e7edf2; --muted: #8fa1b0; --accent: #57b947; --accent-d: #3d9a30;
+    --danger: #d9635e;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 46px 20px 80px; }
+  h1 { margin: 0; font-size: 30px; letter-spacing: -.4px; }
+  .muted { color: var(--muted); margin: 6px 0 0; }
+  .err { color: var(--danger); margin: 10px 0 0; font-size: 14px; }
+
+  button { font: inherit; cursor: pointer; border-radius: 9px; border: 0; padding: 10px 16px; }
+  button.primary { background: var(--accent); color: #0b1608; font-weight: 600; }
+  button.primary:hover { background: var(--accent-d); }
+  button.primary:disabled { opacity: .55; cursor: default; }
+  button.big { font-size: 17px; padding: 14px 22px; }
+  button.ghost { background: transparent; color: var(--muted); border: 1px solid var(--line); }
+  button.ghost:hover { color: var(--text); border-color: #3a4a5a; }
+
+  /* вход */
+  #loginView { max-width: 360px; margin: 8vh auto 0; }
+  #loginForm { display: grid; gap: 12px; margin-top: 26px; }
+  #loginForm label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+  #loginForm input {
+    font: inherit; color: var(--text); background: var(--panel); border: 1px solid var(--line);
+    border-radius: 9px; padding: 10px 12px; outline: none;
+  }
+  #loginForm input:focus { border-color: var(--accent); }
+
+  /* витрина */
+  #hubView header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  #create { margin: 28px 0 22px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .card h2 { margin: 0; font-size: 17px; font-weight: 600; }
+  .card .when { color: var(--muted); font-size: 13px; margin: 0; }
+  .card .row { display: flex; gap: 8px; margin-top: auto; }
+  .card a {
+    flex: 1; text-align: center; text-decoration: none; background: var(--accent); color: #0b1608;
+    font-weight: 600; border-radius: 9px; padding: 9px 12px;
+  }
+  .card a:hover { background: var(--accent-d); }
+  .card .del { background: transparent; color: var(--muted); border: 1px solid var(--line); padding: 9px 12px; }
+  .card .del:hover { color: var(--danger); border-color: var(--danger); }
+  .badge-run { display: inline-block; font-size: 12px; color: var(--accent); margin-left: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <section id="loginView" hidden>
+    <h1>Открытый мир</h1>
+    <p class="muted">Вход</p>
+    <form id="loginForm">
+      <label>Логин<input id="loginUser" autocomplete="username" required></label>
+      <label>Пароль<input id="loginPass" type="password" autocomplete="current-password" required></label>
+      <button class="primary" type="submit">Войти</button>
+      <p id="loginErr" class="err" hidden></p>
+    </form>
+  </section>
+
+  <section id="hubView" hidden>
+    <header>
+      <div>
+        <h1>Открытый мир</h1>
+        <p class="muted">Игры, которые можно менять словами</p>
+      </div>
+      <button id="logout" class="ghost" type="button">Выйти</button>
+    </header>
+    <button id="create" class="primary big" type="button">＋ Создать игру</button>
+    <div id="list" class="grid"></div>
+    <p id="empty" class="muted" hidden>Игр пока нет — нажми «Создать игру».</p>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+  const $ = (s) => document.querySelector(s);
+
+  async function api(path, options) {
+    const res = await fetch(path, Object.assign({ credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } }, options || {}));
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* ignore */ }
+    if (res.status === 401 && path !== '/api/login' && path !== '/api/me') { location.href = '/'; throw new Error('нужен вход'); }
+    if (!res.ok) throw new Error((data && data.detail) || ('ошибка ' + res.status));
+    return data;
+  }
+
+  function show(view) {
+    $('#loginView').hidden = view !== 'login';
+    $('#hubView').hidden = view !== 'hub';
+  }
+
+  function fmtDate(ts) {
+    try { return new Date(ts * 1000).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }); }
+    catch (e) { return ''; }
+  }
+
+  async function loadGames() {
+    const { games } = await api('/api/games');
+    const list = $('#list');
+    list.textContent = '';
+    $('#empty').hidden = games.length > 0;
+    for (const g of games) {
+      const card = document.createElement('div');
+      card.className = 'card';
+
+      const h = document.createElement('h2');
+      h.textContent = g.title;
+      if (g.running) {
+        const b = document.createElement('span');
+        b.className = 'badge-run';
+        b.textContent = '● идёт правка';
+        h.appendChild(b);
+      }
+      card.appendChild(h);
+
+      const when = document.createElement('p');
+      when.className = 'when';
+      when.textContent = 'изменена ' + fmtDate(g.updated);
+      card.appendChild(when);
+
+      const row = document.createElement('div');
+      row.className = 'row';
+
+      const open = document.createElement('a');
+      open.href = '/game/' + g.id;
+      open.textContent = 'Открыть';
+      row.appendChild(open);
+
+      const del = document.createElement('button');
+      del.className = 'del';
+      del.type = 'button';
+      del.textContent = 'Удалить';
+      del.addEventListener('click', async () => {
+        if (!confirm('Удалить «' + g.title + '»? Файлы игры будут стёрты.')) return;
+        del.disabled = true;
+        try { await api('/api/games/' + g.id, { method: 'DELETE' }); }
+        catch (e) { alert(e.message); }
+        loadGames();
+      });
+      row.appendChild(del);
+
+      card.appendChild(row);
+      list.appendChild(card);
+    }
+  }
+
+  async function enterHub(user) {
+    show('hub');
+    await loadGames();
+  }
+
+  $('#loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = $('#loginErr');
+    err.hidden = true;
+    const btn = e.submitter || $('#loginForm button');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/login', {
+        method: 'POST',
+        body: JSON.stringify({ user: $('#loginUser').value.trim(), password: $('#loginPass').value }),
+      });
+      $('#loginPass').value = '';
+      await enterHub(res.user);
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.hidden = false;
+    }
+    btn.disabled = false;
+  });
+
+  $('#logout').addEventListener('click', async () => {
+    try { await api('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
+    show('login');
+  });
+
+  $('#create').addEventListener('click', async () => {
+    const btn = $('#create');
+    btn.disabled = true;
+    btn.textContent = 'Создаю…';
+    try {
+      const res = await api('/api/games', { method: 'POST', body: '{}' });
+      location.href = '/game/' + res.id;
+      return;
+    } catch (ex) {
+      alert(ex.message);
+    }
+    btn.disabled = false;
+    btn.textContent = '＋ Создать игру';
+  });
+
+  (async function init() {
+    try {
+      const me = await api('/api/me');
+      await enterHub(me.user);
+    } catch (e) {
+      show('login');
+      $('#loginUser').focus();
+    }
+  })();
+})();
+</script>
+</body>
+</html>
