@@ -2,10 +2,14 @@
 
 - отдаёт страницы: витрина "/" и страница игры "/game/<id>"
 - логин по логину/паролю (cookie с HMAC-подписью, секрет в auth.json)
-- создание/удаление игр (копия базовой игры из /srv/gametemplate -> /srv/games/<id>)
+- создание/удаление игр (копия базовой игры из <template> -> <games>/<id>)
 - чат с Hermes: one-shot `hermes chat` в папке игры с тулсетом file (без терминала)
+- файлы игр /g/<id>/<файл> (на сервере их забирает Caddy, локально отдаёт сам бэкенд)
 
-Игровые файлы (/g/<id>/...) раздаёт Caddy напрямую из /srv/games.
+Пути и внешние команды настраиваются переменными окружения (см. hub/run_local.sh):
+GAMEHUB_GAMES_DIR, GAMEHUB_DATA_DIR, GAMEHUB_TEMPLATE_DIR, GAMEHUB_AUTH_FILE,
+GAMEHUB_HERMES_BIN, GAMEHUB_HERMES_HOME, GAMEHUB_COOKIE_SECURE.
+По умолчанию — серверная раскладка (/srv/..., /home/cheba/.local/bin/hermes).
 """
 from __future__ import annotations
 
@@ -23,17 +27,19 @@ import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse
 
-BASE = Path("/srv")
-GAMES_DIR = BASE / "games"          # /g/<id>/... , cwd агента
-DATA_DIR = BASE / "gamedata"        # <id>.json: мета + история чата (наружу не отдаётся)
-TEMPLATE_DIR = BASE / "gametemplate"  # базовая игра (index.html, three.min.js, AGENTS.md)
+BASE = Path(os.environ.get("GAMEHUB_BASE", "/srv"))
+GAMES_DIR = Path(os.environ.get("GAMEHUB_GAMES_DIR", str(BASE / "games")))          # /g/<id>/... , cwd агента
+DATA_DIR = Path(os.environ.get("GAMEHUB_DATA_DIR", str(BASE / "gamedata")))        # <id>.json: мета + история чата
+TEMPLATE_DIR = Path(os.environ.get("GAMEHUB_TEMPLATE_DIR", str(BASE / "gametemplate")))  # базовая игра
 
-HERMES_BIN = "/home/cheba/.local/bin/hermes"
+HERMES_BIN = os.environ.get("GAMEHUB_HERMES_BIN", "/home/cheba/.local/bin/hermes")
+HERMES_HOME = os.environ.get("GAMEHUB_HERMES_HOME", "/home/cheba")  # пусто — не подменять HOME/PATH
+COOKIE_SECURE = os.environ.get("GAMEHUB_COOKIE_SECURE", "1") != "0"
 HERE = Path(__file__).resolve().parent
 WEB_DIR = HERE / "web"
-AUTH_FILE = HERE / "auth.json"
+AUTH_FILE = Path(os.environ.get("GAMEHUB_AUTH_FILE", str(HERE / "auth.json")))
 
 COOKIE_NAME = "gh_session"
 SESSION_TTL = 30 * 24 * 3600
@@ -202,8 +208,9 @@ def _run_hermes(gid: str, text: str) -> None:
             cmd += ["--resume", meta["session_id"]]
 
         env = dict(os.environ)
-        env["HOME"] = "/home/cheba"
-        env["PATH"] = "/home/cheba/.local/bin:" + env.get("PATH", "")
+        if HERMES_HOME:
+            env["HOME"] = HERMES_HOME
+            env["PATH"] = HERMES_HOME + "/.local/bin:" + env.get("PATH", "")
         env["PYTHONUNBUFFERED"] = "1"
 
         proc = subprocess.run(
@@ -255,6 +262,18 @@ async def game_page(gid: str, request: Request):
     return _web("game.html")
 
 
+@app.get("/g/{gid}/{filename}")
+async def game_file(gid: str, filename: str):
+    """Файлы игры. На сервере /g/* забирает Caddy; этот маршрут нужен для локального запуска."""
+    _check_gid(gid)
+    if "/" in filename or "\\" in filename or filename.startswith("."):
+        raise HTTPException(status_code=404, detail="нет файла")
+    p = GAMES_DIR / gid / filename
+    if not p.is_file():
+        raise HTTPException(status_code=404, detail="нет файла")
+    return FileResponse(p)
+
+
 @app.get("/favicon.ico")
 async def favicon():
     return Response(status_code=204)
@@ -284,7 +303,7 @@ async def api_login(request: Request, response: Response):
     tok = make_token()
     response.set_cookie(
         COOKIE_NAME, tok, max_age=SESSION_TTL, httponly=True,
-        samesite="lax", secure=True, path="/",
+        samesite="lax", secure=COOKIE_SECURE, path="/",
     )
     return {"user": user}
 
