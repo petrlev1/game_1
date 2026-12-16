@@ -515,7 +515,9 @@ async def api_me(request: Request):
 
 @app.get("/api/games")
 async def api_games(request: Request):
-    require_user(request)
+    """Список игр. Без входа — публичный (для витрины-гостя: id, название, даты); признак
+    «идёт правка» отдаём только владельцу."""
+    owner = bool(current_user(request))
     items = []
     for p in DATA_DIR.glob("*.json"):
         try:
@@ -524,9 +526,10 @@ async def api_games(request: Request):
             continue
         items.append({"id": m["id"], "title": m.get("title", "Игра"), "created": m.get("created", 0), "updated": m.get("updated", 0)})
     items.sort(key=lambda x: x.get("updated", 0), reverse=True)
-    with JOBS_LOCK:
-        for it in items:
-            it["running"] = bool(JOBS.get(it["id"], {}).get("running"))
+    if owner:
+        with JOBS_LOCK:
+            for it in items:
+                it["running"] = bool(JOBS.get(it["id"], {}).get("running"))
     return {"games": items}
 
 

@@ -42,6 +42,7 @@
 
   /* витрина */
   #hubView header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; }
+  .hdr-btns { display: flex; gap: 8px; flex: none; }
   #createForm { display: flex; gap: 10px; align-items: stretch; margin: 28px 0 22px; flex-wrap: wrap; }
   #newTitle {
     font: inherit; font-size: 16px; color: var(--text); background: var(--panel);
@@ -85,15 +86,19 @@
       <button class="primary" type="submit">Войти</button>
       <p id="loginErr" class="err" hidden></p>
     </form>
+    <p class="muted" style="margin-top:18px"><a href="/" style="color:var(--accent)">← ко всем играм</a></p>
   </section>
 
   <section id="hubView" hidden>
     <header>
       <div>
         <h1>Открытый мир</h1>
-        <p class="muted">Игры, которые можно менять словами</p>
+        <p id="subtitle" class="muted">Игры, которые можно менять словами</p>
       </div>
-      <button id="logout" class="ghost" type="button">Выйти</button>
+      <div class="hdr-btns">
+        <button id="loginBtn" class="ghost" type="button" hidden>Войти</button>
+        <button id="logout" class="ghost" type="button" hidden>Выйти</button>
+      </div>
     </header>
     <form id="createForm">
       <input id="newTitle" maxlength="60" placeholder="Название новой игры (необязательно)" autocomplete="off">
@@ -108,6 +113,7 @@
 (function () {
   'use strict';
   const $ = (s) => document.querySelector(s);
+  let owner = false;   // владелец (вошёл) — видит создание/правку; гость — только список и игру
 
   async function api(path, options) {
     const res = await fetch(path, Object.assign({ credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } }, options || {}));
@@ -183,9 +189,10 @@
 
       const open = document.createElement('a');
       open.href = '/game/' + g.id;
-      open.textContent = 'Открыть';
+      open.textContent = owner ? 'Открыть' : 'Играть';
       row.appendChild(open);
 
+      if (owner) {
       const ren = document.createElement('button');
       ren.className = 'ren';
       ren.type = 'button';
@@ -223,13 +230,24 @@
         loadGames();
       });
       row.appendChild(del);
+      }
 
       card.appendChild(row);
       list.appendChild(card);
     }
   }
 
+  function applyMode() {
+    $('#createForm').hidden = !owner;
+    $('#logout').hidden = !owner;
+    $('#loginBtn').hidden = owner;
+    $('#subtitle').textContent = owner ? 'Игры, которые можно менять словами' : 'Выбери игру и играй — без входа и пароля';
+    $('#empty').textContent = owner ? 'Игр пока нет — нажми «Создать игру».' : 'Игр пока нет.';
+  }
+
   async function enterHub(user) {
+    owner = true;
+    applyMode();
     show('hub');
     await loadGames();
   }
@@ -254,9 +272,18 @@
     btn.disabled = false;
   });
 
+  $('#loginBtn').addEventListener('click', () => {
+    $('#loginErr').hidden = true;
+    show('login');
+    $('#loginUser').focus();
+  });
+
   $('#logout').addEventListener('click', async () => {
     try { await api('/api/logout', { method: 'POST' }); } catch (e) { /* ignore */ }
-    show('login');
+    owner = false;
+    applyMode();
+    show('hub');
+    await loadGames();
   });
 
   $('#createForm').addEventListener('submit', async (e) => {
@@ -281,8 +308,10 @@
       const me = await api('/api/me');
       await enterHub(me.user);
     } catch (e) {
-      show('login');
-      $('#loginUser').focus();
+      owner = false;
+      applyMode();
+      show('hub');
+      try { await loadGames(); } catch (e2) { /* ignore */ }
     }
   })();
 })();
