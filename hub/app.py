@@ -3,12 +3,13 @@
 - отдаёт страницы: витрина "/" и страница игры "/game/<id>"
 - логин по логину/паролю (cookie с HMAC-подписью, секрет в auth.json)
 - создание/удаление игр (копия базовой игры из <template> -> <games>/<id>)
-- чат с ИИ-ассистентом: one-shot запуск CLI ассистента в папке игры с тулсетом file (без терминала)
+- чат с ИИ-ассистентом: one-shot запуск CLI ассистента (отдельный профиль gamebot — бот-геймдизайнер,
+  свой SOUL и один скил game-maker, без общих скилов) в папке игры с тулсетом file (без терминала)
 - файлы игр /g/<id>/<файл> (на сервере их забирает Caddy, локально отдаёт сам бэкенд)
 
 Пути и внешние команды настраиваются переменными окружения (см. hub/run_local.sh):
 GAMEHUB_GAMES_DIR, GAMEHUB_DATA_DIR, GAMEHUB_TEMPLATE_DIR, GAMEHUB_AUTH_FILE,
-GAMEHUB_AI_BIN, GAMEHUB_AI_HOME, GAMEHUB_COOKIE_SECURE.
+GAMEHUB_AI_BIN, GAMEHUB_AI_HOME, GAMEHUB_AI_PROFILE, GAMEHUB_COOKIE_SECURE.
 Команда CLI ассистента — GAMEHUB_AI_BIN или строка из ai_bin.txt рядом с app.py.
 По умолчанию — серверная раскладка (/srv/...).
 """
@@ -36,6 +37,7 @@ DATA_DIR = Path(os.environ.get("GAMEHUB_DATA_DIR", str(BASE / "gamedata")))     
 TEMPLATE_DIR = Path(os.environ.get("GAMEHUB_TEMPLATE_DIR", str(BASE / "gametemplate")))  # базовая игра
 
 AI_HOME = os.environ.get("GAMEHUB_AI_HOME", "/home/cheba")  # пусто — не подменять HOME/PATH
+AI_PROFILE = os.environ.get("GAMEHUB_AI_PROFILE", "gamebot")  # отдельный профиль-бот для игр
 COOKIE_SECURE = os.environ.get("GAMEHUB_COOKIE_SECURE", "1") != "0"
 HERE = Path(__file__).resolve().parent
 WEB_DIR = HERE / "web"
@@ -319,7 +321,7 @@ def _run_ai(gid: str, text: str) -> None:
 
         question = text if keep_session else _seed_question(text, meta)
         cmd = [
-            _ai_bin(), "chat", "-Q", "-q", question,
+            _ai_bin(), "--profile", AI_PROFILE, "chat", "-Q", "-q", question,
             "--in", str(gamedir), "-t", "file", "--yolo",
             "--max-turns", "40",
             "--format", "stream-json",

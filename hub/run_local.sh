@@ -70,6 +70,7 @@ export GAMEHUB_TEMPLATE_DIR="$(winpath "$LOCAL/template")"
 export GAMEHUB_AUTH_FILE="$AUTH_JSON"
 export GAMEHUB_AI_BIN
 export GAMEHUB_AI_HOME="${GAMEHUB_AI_HOME:-}"
+export GAMEHUB_AI_PROFILE="${GAMEHUB_AI_PROFILE:-gamebot}"
 export GAMEHUB_COOKIE_SECURE=0
 
 echo
