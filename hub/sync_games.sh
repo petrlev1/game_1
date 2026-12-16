@@ -35,7 +35,7 @@ else
       cp -r "$DEST/$id" "$LOCAL_HUB/games/$id"
       rm -f "$LOCAL_HUB/games/$id/meta.json"
       if [ -f "$DEST/$id/meta.json" ]; then
-        # session_id — сессия Hermes на сервере; локально начинаем свою
+        # session_id — сессия ассистента на сервере; локально начинаем свою
         python3 - "$(winpath "$DEST/$id/meta.json")" "$(winpath "$LOCAL_HUB/gamedata/$id.json")" <<'PY'
 import json, sys
 m = json.load(open(sys.argv[1], encoding="utf-8"))

@@ -44,6 +44,10 @@ fi
 chown -R cheba:cheba "$HUB"
 chmod 600 "$HUB/auth.json"
 
+if [ ! -f /home/cheba/gamehub/ai_bin.txt ] && [ -z "${GAMEHUB_AI_BIN:-}" ]; then
+  echo "ВНИМАНИЕ: нет /home/cheba/gamehub/ai_bin.txt — чат с ИИ не заработает (нужна команда CLI ассистента)"
+fi
+
 echo "== 5. systemd unit =="
 cat > /etc/systemd/system/gamehub.service <<'UNIT'
 [Unit]
@@ -104,7 +108,9 @@ https://play.proaibro.ru {
 
 \thandle_path /g/* {
 \t\troot * /srv/games
-\t\tfile_server
+\t\tfile_server {
+\t\t\thide *.md .*
+\t\t}
 \t\theader Cache-Control "no-store"
 \t}
 

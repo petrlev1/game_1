@@ -3,13 +3,14 @@
 - отдаёт страницы: витрина "/" и страница игры "/game/<id>"
 - логин по логину/паролю (cookie с HMAC-подписью, секрет в auth.json)
 - создание/удаление игр (копия базовой игры из <template> -> <games>/<id>)
-- чат с Hermes: one-shot `hermes chat` в папке игры с тулсетом file (без терминала)
+- чат с ИИ-ассистентом: one-shot запуск CLI ассистента в папке игры с тулсетом file (без терминала)
 - файлы игр /g/<id>/<файл> (на сервере их забирает Caddy, локально отдаёт сам бэкенд)
 
 Пути и внешние команды настраиваются переменными окружения (см. hub/run_local.sh):
 GAMEHUB_GAMES_DIR, GAMEHUB_DATA_DIR, GAMEHUB_TEMPLATE_DIR, GAMEHUB_AUTH_FILE,
-GAMEHUB_HERMES_BIN, GAMEHUB_HERMES_HOME, GAMEHUB_COOKIE_SECURE.
-По умолчанию — серверная раскладка (/srv/..., /home/cheba/.local/bin/hermes).
+GAMEHUB_AI_BIN, GAMEHUB_AI_HOME, GAMEHUB_COOKIE_SECURE.
+Команда CLI ассистента — GAMEHUB_AI_BIN или строка из ai_bin.txt рядом с app.py.
+По умолчанию — серверная раскладка (/srv/...).
 """
 from __future__ import annotations
 
@@ -34,20 +35,36 @@ GAMES_DIR = Path(os.environ.get("GAMEHUB_GAMES_DIR", str(BASE / "games")))      
 DATA_DIR = Path(os.environ.get("GAMEHUB_DATA_DIR", str(BASE / "gamedata")))        # <id>.json: мета + история чата
 TEMPLATE_DIR = Path(os.environ.get("GAMEHUB_TEMPLATE_DIR", str(BASE / "gametemplate")))  # базовая игра
 
-HERMES_BIN = os.environ.get("GAMEHUB_HERMES_BIN", "/home/cheba/.local/bin/hermes")
-HERMES_HOME = os.environ.get("GAMEHUB_HERMES_HOME", "/home/cheba")  # пусто — не подменять HOME/PATH
+AI_HOME = os.environ.get("GAMEHUB_AI_HOME", "/home/cheba")  # пусто — не подменять HOME/PATH
 COOKIE_SECURE = os.environ.get("GAMEHUB_COOKIE_SECURE", "1") != "0"
 HERE = Path(__file__).resolve().parent
 WEB_DIR = HERE / "web"
 AUTH_FILE = Path(os.environ.get("GAMEHUB_AUTH_FILE", str(HERE / "auth.json")))
 
+
+def _ai_bin() -> str:
+    """Команда CLI ИИ-ассистента: GAMEHUB_AI_BIN, иначе строка из ai_bin.txt рядом с app.py
+    (на сервере — /home/cheba/gamehub/ai_bin.txt, локально — hub/local/ai_bin.txt)."""
+    env = (os.environ.get("GAMEHUB_AI_BIN") or "").strip()
+    if env:
+        return env
+    for cand in (HERE / "ai_bin.txt", HERE / "local" / "ai_bin.txt"):
+        try:
+            if cand.is_file():
+                val = cand.read_text("utf-8").strip().splitlines()[0].strip()
+                if val:
+                    return val
+        except Exception:
+            pass
+    return "ai-cli"
+
 COOKIE_NAME = "gh_session"
 SESSION_TTL = 30 * 24 * 3600
-HERMES_TIMEOUT = 900          # сек на один заход агента
+AI_TIMEOUT = 900             # сек на один заход агента
 MAX_TEXT = 4000
 GID_RE = re.compile(r"^[0-9a-f]{8}$")
 
-# Сессия Hermes на игру: продолжаем (--resume), пока она «свежая» и небольшая,
+# Сессия ассистента на игру: продолжаем (--resume), пока она «свежая» и небольшая,
 # иначе начинаем новую и кладём в первый запрос сводку прошлых правок.
 SESSION_MAX_EDITS = 6            # правок в одной сессии, потом — новая сессия
 SESSION_MAX_INPUT = 100_000      # токенов входа в последнем заходе — порог для новой сессии
@@ -204,7 +221,7 @@ def _next_number() -> int:
     return best + 1
 
 
-# ─────────────────────────── запуск Hermes ───────────────────────────
+# ─────────────────────────── запуск ассистента ───────────────────────────
 
 def _parse_stream(out: str) -> tuple[str | None, str | None, int | None, dict]:
     reply = session_id = code = None
@@ -253,7 +270,7 @@ def _set_activity(gid: str, text: str) -> None:
 
 
 def _session_of(meta: dict) -> dict:
-    """Состояние сессии Hermes: id, число правок, токены и время последнего захода."""
+    """Состояние сессии ассистента: id, число правок, токены и время последнего захода."""
     s = meta.get("session")
     if isinstance(s, dict):
         return {
@@ -279,8 +296,9 @@ def _seed_question(text: str, meta: dict) -> str:
             "\n\nНовая просьба игрока:\n" + text)
 
 
-def _run_hermes(gid: str, text: str) -> None:
+def _run_ai(gid: str, text: str) -> None:
     err = None
+    err_raw = None
     changed = False
     reply = ""
     tokens: dict = {}
@@ -301,7 +319,7 @@ def _run_hermes(gid: str, text: str) -> None:
 
         question = text if keep_session else _seed_question(text, meta)
         cmd = [
-            HERMES_BIN, "chat", "-Q", "-q", question,
+            _ai_bin(), "chat", "-Q", "-q", question,
             "--in", str(gamedir), "-t", "file", "--yolo",
             "--max-turns", "40",
             "--format", "stream-json",
@@ -310,9 +328,9 @@ def _run_hermes(gid: str, text: str) -> None:
             cmd += ["--resume", sess["id"]]
 
         env = dict(os.environ)
-        if HERMES_HOME:
-            env["HOME"] = HERMES_HOME
-            env["PATH"] = HERMES_HOME + "/.local/bin:" + env.get("PATH", "")
+        if AI_HOME:
+            env["HOME"] = AI_HOME
+            env["PATH"] = AI_HOME + "/.local/bin:" + env.get("PATH", "")
         env["PYTHONUNBUFFERED"] = "1"
 
         _set_activity(gid, "думает…")
@@ -331,7 +349,7 @@ def _run_hermes(gid: str, text: str) -> None:
             except Exception:
                 pass
 
-        timer = threading.Timer(HERMES_TIMEOUT, _kill)
+        timer = threading.Timer(AI_TIMEOUT, _kill)
         timer.start()
         try:
             for line in proc.stdout:  # type: ignore[union-attr]
@@ -350,12 +368,12 @@ def _run_hermes(gid: str, text: str) -> None:
         finally:
             timer.cancel()
         if timed_out:
-            raise subprocess.TimeoutExpired(cmd, HERMES_TIMEOUT)
+            raise subprocess.TimeoutExpired(cmd, AI_TIMEOUT)
 
         out = "".join(out_lines)
         reply, sid, code, tokens = _parse_stream(out)
         if reply is None or (code not in (0, None) and not reply.strip()):
-            raise RuntimeError(out.strip()[-1200:] or f"hermes завершился с кодом {proc.returncode}")
+            raise RuntimeError(out.strip()[-1200:] or f"ассистент завершился с кодом {proc.returncode}")
 
         after = _tree_snapshot(gamedir)
         changed_files = sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
@@ -378,9 +396,11 @@ def _run_hermes(gid: str, text: str) -> None:
         meta["updated"] = now
         _save_meta(gid, meta)
     except subprocess.TimeoutExpired:
-        err = "агент не уложился в отведённое время"
+        err_raw = "ассистент не уложился в отведённое время"
+        err = "не получилось за отведённое время — попробуй ещё раз"
     except Exception as e:  # noqa: BLE001
-        err = str(e)[:1500] or e.__class__.__name__
+        err_raw = str(e)[:1500] or e.__class__.__name__
+        err = "не получилось внести правки — попробуй ещё раз"
 
     if err:
         try:  # после ошибки следующая попытка начнёт сессию заново
@@ -403,7 +423,7 @@ def _run_hermes(gid: str, text: str) -> None:
         "session_id": new_sid or (sess["id"] if keep_session else None),
         "tokens": tokens,
         "duration_ms": int((time.time() - t0) * 1000),
-        "error": err,
+        "error": err_raw,
     })
 
     with JOBS_LOCK:
@@ -436,7 +456,8 @@ async def game_page(gid: str, request: Request):
 async def game_file(gid: str, filename: str):
     """Файлы игры. На сервере /g/* забирает Caddy; этот маршрут нужен для локального запуска."""
     _check_gid(gid)
-    if "/" in filename or "\\" in filename or filename.startswith("."):
+    low = filename.lower()
+    if "/" in filename or "\\" in filename or filename.startswith(".") or low.endswith(".md"):
         raise HTTPException(status_code=404, detail="нет файла")
     p = GAMES_DIR / gid / filename
     if not p.is_file():
@@ -614,7 +635,7 @@ async def api_chat_send(gid: str, request: Request):
     meta["updated"] = int(time.time())
     _save_meta(gid, meta)
 
-    threading.Thread(target=_run_hermes, args=(gid, text), daemon=True).start()
+    threading.Thread(target=_run_ai, args=(gid, text), daemon=True).start()
     return {"ok": True}
 
 

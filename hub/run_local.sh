@@ -54,24 +54,22 @@ AUTH_JSON="$(winpath "$LOCAL/auth.json")"
 LOGIN_USER="$("$PYBIN" -c 'import json,sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["user"])' "$AUTH_JSON")"
 LOGIN_PASS="$(cat "$LOCAL/auth.json.password.txt")"
 
-# 4) Hermes CLI (чат с ИИ). Можно задать свой: GAMEHUB_HERMES_BIN=/path/to/hermes
-if [ -z "${GAMEHUB_HERMES_BIN:-}" ]; then
-  for cand in "$HOME/AppData/Local/hermes/hermes-agent/.hermes/bin/hermes.exe" "$HOME/.local/bin/hermes" "$(command -v hermes 2>/dev/null || true)"; do
-    if [ -n "$cand" ] && [ -f "$cand" ]; then GAMEHUB_HERMES_BIN="$(winpath "$cand")"; break; fi
-  done
+# 4) CLI ИИ-ассистента для чата. Команда: GAMEHUB_AI_BIN или путь из hub/local/ai_bin.txt
+if [ -z "${GAMEHUB_AI_BIN:-}" ] && [ -f "$LOCAL/ai_bin.txt" ]; then
+  GAMEHUB_AI_BIN="$(head -n1 "$LOCAL/ai_bin.txt" | tr -d '\r')"
 fi
-if [ -z "${GAMEHUB_HERMES_BIN:-}" ]; then
-  echo "ВНИМАНИЕ: hermes не найден — витрина запустится, но чат с ИИ работать не будет."
-  echo "          задай путь: GAMEHUB_HERMES_BIN=/путь/к/hermes bash hub/run_local.sh"
-  GAMEHUB_HERMES_BIN="hermes"
+if [ -z "${GAMEHUB_AI_BIN:-}" ]; then
+  echo "ВНИМАНИЕ: команда ИИ-ассистента не задана — витрина запустится, но чат с ИИ работать не будет."
+  echo "          укажи путь к CLI в hub/local/ai_bin.txt или задай GAMEHUB_AI_BIN=... bash hub/run_local.sh"
+  GAMEHUB_AI_BIN="ai-cli"
 fi
 
 export GAMEHUB_GAMES_DIR="$(winpath "$LOCAL/games")"
 export GAMEHUB_DATA_DIR="$(winpath "$LOCAL/gamedata")"
 export GAMEHUB_TEMPLATE_DIR="$(winpath "$LOCAL/template")"
 export GAMEHUB_AUTH_FILE="$AUTH_JSON"
-export GAMEHUB_HERMES_BIN
-export GAMEHUB_HERMES_HOME="${GAMEHUB_HERMES_HOME:-}"
+export GAMEHUB_AI_BIN
+export GAMEHUB_AI_HOME="${GAMEHUB_AI_HOME:-}"
 export GAMEHUB_COOKIE_SECURE=0
 
 echo

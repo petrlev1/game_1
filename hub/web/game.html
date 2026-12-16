@@ -166,7 +166,7 @@
       if (lastChat[i].role === 'assistant') { ai = lastChat[i]; break; }
     }
     if (!ai) {
-      setChange('ИИ-правки', 'Напиши, что поменять в игре, — Hermes поправит файлы, и игра перезагрузится.', false);
+      setChange('ИИ-правки', 'Напиши, что поменять в игре, — ИИ поправит файлы, и игра перезагрузится.', false);
       return;
     }
     let text = ai.text;
