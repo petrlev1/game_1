@@ -202,7 +202,7 @@
 
   function tick() {
     const s = Math.floor((Date.now() - startedAt) / 1000);
-    setState('busy', (activity || 'агент работает') + ' · ' + s + ' с');
+    setState('busy', (activity || 'происходит магия…') + ' · ' + s + ' с');
   }
   function startTicker() {
     startedAt = Date.now();

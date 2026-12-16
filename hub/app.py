@@ -20,6 +20,7 @@ import hashlib
 import hmac
 import json
 import os
+import random
 import re
 import secrets
 import shutil
@@ -245,24 +246,25 @@ def _parse_stream(out: str) -> tuple[str | None, str | None, int | None, dict]:
     return reply, session_id, code, tokens
 
 
+# Человечные фразы «что сейчас происходит» в плашке игры (игрок не должен видеть
+# технические подробности: пути к файлам, имена инструментов и т. п.)
+MAGIC_PHRASES = (
+    "происходит магия…",
+    "колдуем над игрой…",
+    "придумываем кое-что интересное…",
+    "рисуем новый мир…",
+    "перестраиваем детали…",
+    "добавляем немного волшебства…",
+    "настраиваем механику…",
+)
+MAGIC_START = "происходит магия…"
+
+
 def _activity_from_event(ev: dict) -> str | None:
-    """Что агент делает прямо сейчас — по событиям tool_use из stream-json."""
+    """Человечная фраза для статуса вместо технических деталей (имён инструментов, путей)."""
     if ev.get("type") != "tool_use":
         return None
-    name = str(ev.get("name") or "")
-    inp = ev.get("input")
-    if not isinstance(inp, dict):
-        inp = {}
-    path = str(inp.get("path") or inp.get("file_path") or "").strip()
-    if name == "read_file":
-        return f"читает {path}" if path else "читает файлы игры"
-    if name in ("patch", "edit_file"):
-        return f"правит {path}" if path else "правит файлы игры"
-    if name == "write_file":
-        return f"пишет {path}" if path else "пишет файл"
-    if name == "search_files":
-        return "ищет нужные места в файлах"
-    return f"использует {name}" if name else None
+    return random.choice(MAGIC_PHRASES)
 
 
 def _set_activity(gid: str, text: str) -> None:
@@ -335,7 +337,7 @@ def _run_ai(gid: str, text: str) -> None:
             env["PATH"] = AI_HOME + "/.local/bin:" + env.get("PATH", "")
         env["PYTHONUNBUFFERED"] = "1"
 
-        _set_activity(gid, "думает…")
+        _set_activity(gid, MAGIC_START)
         out_lines: list[str] = []
         timed_out = False
         proc = subprocess.Popen(
@@ -641,7 +643,7 @@ async def api_chat_send(gid: str, request: Request):
         if JOBS.get(gid, {}).get("running"):
             raise HTTPException(status_code=409, detail="агент ещё работает")
         JOBS[gid] = {"running": True, "error": None, "changed": False,
-                     "started": time.time(), "activity": "думает…"}
+                     "started": time.time(), "activity": MAGIC_START}
 
     meta = _load_meta(gid)
     meta["chat"].append({"role": "user", "text": text, "ts": int(time.time())})
