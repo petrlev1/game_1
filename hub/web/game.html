@@ -132,13 +132,29 @@
     const res = await fetch(path, Object.assign({ credentials: 'same-origin', headers: { 'Content-Type': 'application/json' } }, options || {}));
     let data = null;
     try { data = await res.json(); } catch (e) { /* ignore */ }
-    if (res.status === 401) { location.href = '/'; throw new Error('нужен вход'); }
+    if (res.status === 401) { const e = new Error('нужен вход'); e.unauth = true; throw e; }
     if (!res.ok) throw new Error((data && data.detail) || ('ошибка ' + res.status));
     return data;
   }
 
   function loadGame() {
     frame.src = '/g/' + encodeURIComponent(gid) + '/index.html?v=' + Date.now();
+  }
+
+  /* Гость (без входа): только игра — панель ИИ-правок, кнопка «ИИ» и ссылка на витрину скрыты */
+  let guest = false;
+  async function enterGuestMode() {
+    if (guest) return;
+    guest = true;
+    stopTicker();
+    bar.style.display = 'none';
+    showBtn.style.display = 'none';
+    const back = document.getElementById('back');
+    if (back) back.style.display = 'none';
+    try {
+      const info = await (await fetch('/api/games/' + gid + '/info')).json();
+      if (info && info.title) document.title = info.title + ' — Открытый мир';
+    } catch (e) { /* ignore */ }
   }
 
   function fmtTime(ts) {
@@ -209,7 +225,7 @@
     try {
       st = await api('/api/games/' + gid + '/status');
     } catch (e) {
-      if (String(e.message) === 'нужен вход') return;
+      if (e && e.unauth) { enterGuestMode(); return; }
       setState('', 'связь потеряна, пробую снова…');
       setTimeout(poll, 3000);
       return;
@@ -258,6 +274,7 @@
     } catch (err) {
       stopTicker();
       setBusy(false);
+      if (err && err.unauth) { enterGuestMode(); return; }
       setState('err', err.message);
       return;
     }
@@ -292,7 +309,8 @@
       else if (data.error) { setState('err', 'ошибка'); showError(String(data.error).slice(0, 600)); }
       else setState('ok', 'готов');
     } catch (e) {
-      if (String(e.message) !== 'нужен вход') renderLast();
+      if (e && e.unauth) { enterGuestMode(); return; }
+      renderLast();
     }
   })();
 })();

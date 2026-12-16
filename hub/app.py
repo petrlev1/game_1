@@ -446,8 +446,8 @@ async def hub_page() -> HTMLResponse:
 
 @app.get("/game/{gid}")
 async def game_page(gid: str, request: Request):
-    if not current_user(request):
-        return RedirectResponse("/", status_code=302)
+    """Страница игры. Открывается и без входа: гость просто играет, панель ИИ-правок
+    ему не показывается (все API правок требуют входа)."""
     gid = _check_gid(gid)
     if not _meta_path(gid).exists():
         return RedirectResponse("/", status_code=302)
@@ -593,6 +593,14 @@ async def api_delete_game(gid: str, request: Request):
     _meta_path(gid).unlink(missing_ok=True)
     _log_event({"event": "delete", "game": gid, "title": title, "user": current_user(request)})
     return {"ok": True}
+
+
+@app.get("/api/games/{gid}/info")
+async def api_game_info(gid: str):
+    """Публичные сведения об игре (без входа): только название — для заголовка страницы."""
+    _check_gid(gid)
+    meta = _load_meta(gid)
+    return {"id": gid, "title": meta.get("title", "Игра")}
 
 
 @app.get("/api/games/{gid}/chat")

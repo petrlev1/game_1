@@ -194,6 +194,23 @@
       ren.addEventListener('click', () => startRename(h, g));
       row.appendChild(ren);
 
+      const share = document.createElement('button');
+      share.className = 'ren';
+      share.type = 'button';
+      share.title = 'Скопировать ссылку для игры без входа';
+      share.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg>';
+      share.addEventListener('click', async () => {
+        const url = location.origin + '/game/' + g.id;
+        try { await navigator.clipboard.writeText(url); } catch (e) {
+          const ta = document.createElement('textarea'); ta.value = url; document.body.appendChild(ta); ta.select();
+          try { document.execCommand('copy'); } catch (e2) { /* ignore */ }
+          ta.remove();
+        }
+        share.textContent = '✓';
+        setTimeout(() => { share.innerHTML = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.5 1.5"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.5-1.5"/></svg>'; }, 1200);
+      });
+      row.appendChild(share);
+
       const del = document.createElement('button');
       del.className = 'del';
       del.type = 'button';
