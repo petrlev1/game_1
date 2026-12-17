@@ -31,7 +31,7 @@
 </style>
 </head>
 <body>
-<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · WASD — идти · Shift — бег · Пробел — прыжок · колесо — зум</div>
+<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · WASD — идти · Shift — бег · Пробел — прыжок · колесо — зум · M — звук</div>
 <div id="lock">Мышь захвачена игрой · Esc или правая кнопка — освободить</div>
 <div id="uw"></div>
 <script src="three.min.js"></script>
@@ -697,7 +697,9 @@
   addEventListener('keydown', function (e) {
     keys[e.code] = true;
     if (e.code === 'Escape') releaseMouse();
+    if (e.code === 'KeyM') toggleSound();
     if (e.code === 'Space' || e.code.indexOf('Arrow') === 0) e.preventDefault();
+    startAudio();
   });
   addEventListener('keyup', function (e) { keys[e.code] = false; });
   addEventListener('blur', function () {
@@ -712,6 +714,7 @@
   let dragging = false, lastX = 0, lastY = 0;
 
   const cv = renderer.domElement;
+  cv.addEventListener('pointerdown', startAudio);
 
   // отпустить мышь: работает и когда браузер сам обрабатывает Esc
   function releaseMouse() {
@@ -733,6 +736,7 @@
 
   // клик — захват мыши: дальше она вращает камеру без нажатых кнопок, Esc — отпустить
   cv.addEventListener('click', function () {
+    startAudio();
     if (locked || !cv.requestPointerLock) return;
     try {
       const r = cv.requestPointerLock();
@@ -805,6 +809,100 @@
     hintTimer = setTimeout(function () { hint.style.opacity = '0'; }, ms || 8000);
   }
   showHint(9000);
+
+  // ---------- звук: шум моря и лёгкий ветер (синтез Web Audio, без файлов) ----------
+  // Звук создаётся при первом действии игрока (клик или клавиша — так требует браузер) и дальше живёт сам:
+  // прибой — две полосы шума, медленно набегающие в такт волнам у берега; ветер — тихий «дышащий» шум.
+  const sound = { ctx: null, on: true, master: null, lp: null, surfBus: null, windBus: null };
+
+  function initAudio() {
+    if (sound.ctx) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    sound.ctx = ctx;
+
+    // общий буфер шума (стерео, 3 с) — основа и для прибоя, и для ветра
+    const len = Math.floor(ctx.sampleRate * 3);
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
+    function noise(rate, offset) {
+      const s = ctx.createBufferSource();
+      s.buffer = buf;
+      s.loop = true;
+      s.playbackRate.value = rate;
+      s.start(0, offset);
+      return s;
+    }
+    // медленная синусоида-модулятор: качает громкость или частоту фильтра
+    function lfo(freq, depth, param, base) {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = freq;
+      const g = ctx.createGain();
+      g.gain.value = depth;
+      o.connect(g);
+      g.connect(param);
+      o.start();
+      if (base !== undefined) param.value = base;
+    }
+
+    // мастер: плавный запуск → приглушающий фильтр (для вида под водой) → динамики
+    sound.master = ctx.createGain();
+    sound.master.gain.value = 0;
+    sound.lp = ctx.createBiquadFilter();
+    sound.lp.type = 'lowpass';
+    sound.lp.frequency.value = 18000;
+    sound.master.connect(sound.lp);
+    sound.lp.connect(ctx.destination);
+
+    // прибой: гул низких волн + шипящая пена; «дышат» с периодами ~12.6 с и ~8.5 с — как набегание волн
+    sound.surfBus = ctx.createGain();
+    sound.surfBus.gain.value = 0.7;
+    sound.surfBus.connect(sound.master);
+
+    const surfG = ctx.createGain();
+    const surfF = ctx.createBiquadFilter();
+    surfF.type = 'lowpass'; surfF.frequency.value = 280; surfF.Q.value = 0.4;
+    noise(0.42, 0.0).connect(surfF); surfF.connect(surfG); surfG.connect(sound.surfBus);
+    lfo(0.0796, 0.36, surfG.gain, 0.60);
+    lfo(0.1178, 0.16, surfG.gain);
+
+    const foamG = ctx.createGain();
+    const foamF = ctx.createBiquadFilter();
+    foamF.type = 'bandpass'; foamF.frequency.value = 1500; foamF.Q.value = 0.55;
+    noise(0.6, 1.1).connect(foamF); foamF.connect(foamG); foamG.connect(sound.surfBus);
+    lfo(0.0796, 0.10, foamG.gain, 0.14);
+    lfo(0.1178, 0.06, foamG.gain);
+    lfo(0.0796, 420, foamF.frequency);
+
+    // лёгкий ветер: тихая узкая полоса шума, медленно гуляет по громкости и тону
+    sound.windBus = ctx.createGain();
+    sound.windBus.gain.value = 1;
+    sound.windBus.connect(sound.master);
+    const windG = ctx.createGain();
+    const windF = ctx.createBiquadFilter();
+    windF.type = 'bandpass'; windF.frequency.value = 520; windF.Q.value = 0.9;
+    noise(0.33, 2.0).connect(windF); windF.connect(windG); windG.connect(sound.windBus);
+    lfo(0.061, 0.07, windG.gain, 0.14);
+    lfo(0.047, 170, windF.frequency);
+
+    sound.master.gain.setTargetAtTime(sound.on ? 0.55 : 0, ctx.currentTime, 1.0);
+  }
+
+  function startAudio() {
+    if (!sound.ctx) initAudio();
+    if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
+  }
+
+  function toggleSound() {
+    sound.on = !sound.on;
+    if (sound.ctx) sound.master.gain.setTargetAtTime(sound.on ? 0.55 : 0, sound.ctx.currentTime, 0.12);
+    showHint(2500);
+  }
 
   const clock = new THREE.Clock();
 
@@ -943,6 +1041,14 @@
     }
     waterUniforms.uCam.value.copy(camera.position);
 
+    // звук: прибой громче при подходе к воде, под водой всё глуше; ветер под водой стихает
+    if (sound.ctx) {
+      const near = Math.max(0, Math.min(1, (30 - player.position.z) / 85));   // 0 вдали от моря … 1 у воды
+      sound.surfBus.gain.value = 0.30 + 0.85 * near;
+      sound.windBus.gain.value = 1 - 0.8 * uw;
+      sound.lp.frequency.value = 18000 - (18000 - 700) * uw;
+    }
+
     renderer.render(scene, camera);
   }
 
@@ -952,7 +1058,8 @@
   window.__game = {
     scene: scene, camera: camera, renderer: renderer, player: player,
     get pitch() { return camPitch; }, get yaw() { return camYaw; }, get dist() { return camDist; },
-    get underwater() { return uw; }, get depth() { return WATER_Y - terrainHeight(player.position.z); }
+    get underwater() { return uw; }, get depth() { return WATER_Y - terrainHeight(player.position.z); },
+    sound: sound
   };
 })();
 </script>
