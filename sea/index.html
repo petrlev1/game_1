@@ -99,53 +99,102 @@
   sun.target = sunTarget;
 
   // ---------- трава ----------
+  // Трава: диффузная canvas-текстура (крупные пятна, кустики, тысячи травинок с бликами)
+  // + bump-карта из тех же травинок — от солнечного света появляется рельеф.
   function grassTexture() {
     const S = 512;
     const cv = document.createElement('canvas');
     cv.width = cv.height = S;
     const g = cv.getContext('2d');
+    const hv = document.createElement('canvas');
+    hv.width = hv.height = S;
+    const h = hv.getContext('2d');
 
-    function paint(dx, dy) {
-      g.save();
-      g.translate(dx, dy);
+    g.fillStyle = '#3d7f2c';
+    g.fillRect(0, 0, S, S);
+    h.fillStyle = '#6e6e6e';
+    h.fillRect(0, 0, S, S);
 
-      g.fillStyle = '#3f8a2e';
-      g.fillRect(0, 0, S, S);
-
-      // крупные пятна оттенка
-      for (let i = 0; i < 160; i++) {
-        const x = Math.random() * S, y = Math.random() * S, r = 14 + Math.random() * 46;
-        g.fillStyle = 'hsla(' + (98 + Math.random() * 26) + ',' + (34 + Math.random() * 22) + '%,' +
-                      (22 + Math.random() * 15) + '%,0.10)';
-        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    // бесшовность: элемент, задевающий край, дорисовывается с противоположной стороны
+    function wrapDraw(x, y, m, fn) {
+      for (let ix = -1; ix <= 1; ix++) {
+        for (let iy = -1; iy <= 1; iy++) {
+          if (ix === -1 && x > m) continue;
+          if (ix === 1 && x < S - m) continue;
+          if (iy === -1 && y > m) continue;
+          if (iy === 1 && y < S - m) continue;
+          fn(x + ix * S, y + iy * S);
+        }
       }
-
-      // травинки
-      for (let i = 0; i < 8000; i++) {
-        const x = Math.random() * S, y = Math.random() * S;
-        const h = 2 + Math.random() * 6;
-        const lean = (Math.random() - 0.5) * 3;
-        g.strokeStyle = 'hsla(' + (90 + Math.random() * 30) + ',' + (38 + Math.random() * 30) + '%,' +
-                        (23 + Math.random() * 24) + '%,' + (0.25 + Math.random() * 0.55) + ')';
-        g.lineWidth = 1 + Math.random() * 0.9;
-        g.beginPath();
-        g.moveTo(x, y);
-        g.quadraticCurveTo(x + lean * 0.5, y - h * 0.6, x + lean, y - h);
-        g.stroke();
-      }
-      g.restore();
     }
 
-    // рисуем с переносом по краям — текстура тайлится без швов
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) paint(dx * S, dy * S);
+    // крупные пятна: светлее/темнее/желтее — луг не однотонный
+    for (let i = 0; i < 170; i++) {
+      const x = Math.random() * S, y = Math.random() * S, r = 18 + Math.random() * 60;
+      g.fillStyle = 'hsla(' + (78 + Math.random() * 34) + ',' + (36 + Math.random() * 24) + '%,' +
+                    (20 + Math.random() * 24) + '%,0.12)';
+      wrapDraw(x, y, r, function (px, py) { g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill(); });
+    }
 
-    const t = new THREE.CanvasTexture(cv);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(700, 700);
-    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
-    else t.encoding = THREE.sRGBEncoding;
-    return t;
+    // травинка: штрих на «цвете» + бугорок рельефа на bump-карте
+    function blade(x, y, hgt, lean, w, hue, sat, lum, a) {
+      g.strokeStyle = 'hsla(' + hue + ',' + sat + '%,' + lum + '%,' + a + ')';
+      g.lineWidth = w;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(x, y);
+      g.quadraticCurveTo(x + lean * 0.4, y - hgt * 0.62, x + lean, y - hgt);
+      g.stroke();
+      h.strokeStyle = 'rgba(205,205,205,0.34)';
+      h.lineWidth = w + 0.5;
+      h.lineCap = 'round';
+      h.beginPath();
+      h.moveTo(x + 0.8, y + 0.4);
+      h.quadraticCurveTo(x + lean * 0.4 + 0.8, y - hgt * 0.62, x + lean + 0.8, y - hgt + 0.4);
+      h.stroke();
+    }
+    // мелкие крапинки без направления — разбивают «штриховку» газона
+    for (let i = 0; i < 5200; i++) {
+      const x = Math.random() * S, y = Math.random() * S, s = 1 + Math.random() * 2.2;
+      g.fillStyle = 'hsla(' + (76 + Math.random() * 44) + ',' + (32 + Math.random() * 28) + '%,' +
+                    (18 + Math.random() * 34) + '%,' + (0.10 + Math.random() * 0.22) + ')';
+      wrapDraw(x, y, 4, function (px, py) { g.fillRect(px, py, s, s); });
+    }
+
+    // кочки-пучки (3–6 травинок из одной точки)
+    for (let i = 0; i < 900; i++) {
+      const cx = Math.random() * S, cy = Math.random() * S;
+      const n = 3 + Math.floor(Math.random() * 4);
+      for (let k = 0; k < n; k++) {
+        const bx = cx + (Math.random() - 0.5) * 4, by = cy + (Math.random() - 0.5) * 3;
+        const hgt = 3 + Math.random() * 7, lean = (Math.random() - 0.5) * 3.4, w = 0.8 + Math.random() * 0.7;
+        const hue = 86 + Math.random() * 34, sat = 38 + Math.random() * 28, lum = 22 + Math.random() * 24, a = 0.34 + Math.random() * 0.32;
+        wrapDraw(bx, by, 14, function (px, py) { blade(px, py, hgt, lean, w, hue, sat, lum, a); });
+      }
+    }
+    // одиночные травинки (редкие — сухие/жёлтые)
+    for (let i = 0; i < 6500; i++) {
+      const x = Math.random() * S, y = Math.random() * S;
+      const dry = Math.random() < 0.06;
+      const hgt = 2 + Math.random() * 5.5, lean = (Math.random() - 0.5) * 2.8, w = 0.7 + Math.random() * 0.6;
+      const hue = dry ? 52 + Math.random() * 16 : 84 + Math.random() * 36;
+      const sat = 36 + Math.random() * 30;
+      const lum = dry ? 34 + Math.random() * 18 : 24 + Math.random() * 26;
+      const a = 0.2 + Math.random() * 0.32;
+      wrapDraw(x, y, 14, function (px, py) { blade(px, py, hgt, lean, w, hue, sat, lum, a); });
+    }
+
+    function fin(c, srgb) {
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      if (srgb) {
+        if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+        else t.encoding = THREE.sRGBEncoding;
+      }
+      return t;
+    }
+    return { map: fin(cv, true), bump: fin(hv, false) };
   }
 
   // ---------- рельеф: трава, пляж, море ----------
@@ -158,69 +207,336 @@
     return -3.0;
   }
 
-  // трава — от линии пляжа вглубь суши
-  const grassTex = grassTexture();
+  // трава — от линии пляжа вглубь суши; крупные пятна цвета — вершинными цветами
+  const grassOut = grassTexture();
+  const grassTex = grassOut.map;
   grassTex.repeat.set(700, 700 * 1970 / 4000);
+  const grassBump = grassOut.bump;
+  grassBump.repeat.copy(grassTex.repeat);
+  const groundGeo = new THREE.PlaneGeometry(4000, 1970, 128, 63);
+  {
+    const gp = groundGeo.attributes.position;
+    const gcols = new Float32Array(gp.count * 3);
+    for (let i = 0; i < gp.count; i++) {
+      const x = gp.getX(i), y = gp.getY(i);
+      const n = Math.sin(x * 0.023 + Math.sin(y * 0.017) * 2.2) * 0.5
+              + Math.sin(x * 0.061 - y * 0.043 + 1.7) * 0.3
+              + Math.sin(x * 0.013 + y * 0.031 + 0.6) * 0.2;
+      const m = 0.86 + 0.22 * (n * 0.5 + 0.5);          // 0.86..1.08: пятна темнее/светлее
+      gcols[i * 3] = m * (1.02 + 0.05 * n);             // «светлые» пятна чуть желтее
+      gcols[i * 3 + 1] = m;
+      gcols[i * 3 + 2] = m * 0.93;
+    }
+    groundGeo.setAttribute('color', new THREE.Float32BufferAttribute(gcols, 3));
+  }
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(4000, 1970),
-    new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1, metalness: 0 })
+    groundGeo,
+    new THREE.MeshStandardMaterial({
+      map: grassTex, bumpMap: grassBump, bumpScale: 0.04,
+      roughness: 1, metalness: 0, vertexColors: true
+    })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.position.z = BEACH_Z + 985;
   ground.receiveShadow = true;
   scene.add(ground);
 
-  function sandTexture() {
-    const S = 512;
+  // ---------- 3D-трава: кустики травинок вокруг игрока (InstancedMesh) ----------
+  // Плоскость луга без них «плоская»: кустик — две скрещённые карточки с нарисованными травинками
+  // (alpha-test), верхушки покачиваются от ветра; поле следует за игроком (переставляется через ~9 м).
+  function tuftTexture() {
+    const S = 128;
     const cv = document.createElement('canvas');
     cv.width = cv.height = S;
     const g = cv.getContext('2d');
-    function paint(dx, dy) {
-      g.save(); g.translate(dx, dy);
-      g.fillStyle = '#e3cf9e';
-      g.fillRect(0, 0, S, S);
-      for (let i = 0; i < 120; i++) {
-        const x = Math.random() * S, y = Math.random() * S, r = 20 + Math.random() * 60;
-        g.fillStyle = 'hsla(' + (38 + Math.random() * 14) + ',' + (40 + Math.random() * 20) + '%,' +
-                      (62 + Math.random() * 24) + '%,0.08)';
-        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
-      }
-      for (let i = 0; i < 9000; i++) {
-        const x = Math.random() * S, y = Math.random() * S;
-        g.fillStyle = 'hsla(' + (36 + Math.random() * 18) + ',' + (30 + Math.random() * 30) + '%,' +
-                      (45 + Math.random() * 45) + '%,' + (0.12 + Math.random() * 0.3) + ')';
-        g.fillRect(x, y, 1 + Math.random() * 1.4, 1 + Math.random() * 1.4);
-      }
-      g.restore();
+    g.lineCap = 'round';
+    for (let i = 0; i < 15; i++) {
+      const bx = 20 + Math.random() * 88;
+      const hgt = 52 + Math.random() * 66;
+      const lean = (Math.random() - 0.5) * 40;
+      const w = 2.6 + Math.random() * 2.2;
+      const hue = 86 + Math.random() * 30;
+      const gr = g.createLinearGradient(0, S, 0, S - hgt);
+      gr.addColorStop(0, 'hsla(' + hue + ',48%,29%,0.97)');
+      gr.addColorStop(0.6, 'hsla(' + (hue + 4) + ',54%,43%,0.97)');
+      gr.addColorStop(1, 'hsla(' + (hue + 10) + ',60%,58%,0.97)');
+      g.strokeStyle = gr;
+      g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(bx, S + 2);
+      g.quadraticCurveTo(bx + lean * 0.35, S - hgt * 0.6, bx + lean, S - hgt);
+      g.stroke();
     }
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) paint(dx * S, dy * S);
     const t = new THREE.CanvasTexture(cv);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    t.anisotropy = 2;
     if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
     else t.encoding = THREE.sRGBEncoding;
     return t;
   }
 
-  const sandTex = sandTexture();
+  function tuftGeometry() {
+    const w = 0.5, h = 0.5;
+    const pos = [], uv = [], nor = [], idx = [];
+    for (let k = 0; k < 2; k++) {
+      const a = k * Math.PI / 2 + 0.4;
+      const dx = Math.sin(a) * w, dz = Math.cos(a) * w;
+      const b = k * 4;
+      pos.push(-dx, 0, -dz,  dx, 0, dz,  dx, h, dz,  -dx, h, -dz);
+      uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+      nor.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);   // нормаль вверх — трава освещена ровно, как газон
+      idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setIndex(idx);
+    return geo;
+  }
+
+  // Поле травы привязано к мировым ячейкам (детерминированный хеш): каждый кустик всегда стоит
+  // на своём месте, поэтому при движении трава не переставляется — меняются только ячейки,
+  // ушедшие за край радиуса (новые появляются вдали, уже на своих постоянных координатах).
+  const GRASS_CELL = 6;           // размер ячейки, м
+  const GRASS_PER = 22;           // кустиков на ячейку (~0.6 на м²)
+  const GRASS_RAD = 85;           // радиус поля травы вокруг игрока, м
+  const GRASS_POOL = 14000;       // размер пула инстансов (с запасом на круг радиуса GRASS_RAD)
+
+  function grassHash(x, y, s) {
+    let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 144665) + 1013904223) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+
+  const grassWind = { value: 0 };
+  const tuftMat = new THREE.MeshStandardMaterial({
+    map: tuftTexture(), alphaTest: 0.22, side: THREE.DoubleSide, roughness: 1, metalness: 0
+  });
+  tuftMat.onBeforeCompile = function (shader) {
+    shader.uniforms.uTime = grassWind;
+    shader.vertexShader = 'uniform float uTime;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\n' +
+      '#ifdef USE_INSTANCING\n' +
+      '  float gph = instanceMatrix[3][0] * 0.37 + instanceMatrix[3][2] * 0.29;\n' +
+      '  float gsw = sin(uTime * 1.5 + gph) * 0.10 + sin(uTime * 2.6 + gph * 1.7) * 0.045;\n' +
+      '  transformed.x += gsw * uv.y * uv.y;\n' +
+      '  transformed.z += gsw * 0.55 * uv.y * uv.y;\n' +
+      '#endif\n');
+  };
+  const tufts = new THREE.InstancedMesh(tuftGeometry(), tuftMat, GRASS_POOL);
+  tufts.frustumCulled = false;
+  scene.add(tufts);
+
+  const tuftM4 = new THREE.Matrix4(), tuftQ = new THREE.Quaternion(), tuftP = new THREE.Vector3(), tuftS = new THREE.Vector3();
+  const tuftAxisY = new THREE.Vector3(0, 1, 0), tuftC = new THREE.Color();
+  const hideM4 = new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001);
+  for (let i = 0; i < GRASS_POOL; i++) {
+    tufts.setMatrixAt(i, hideM4);
+    tufts.setColorAt(i, tuftC.setRGB(1, 1, 1));
+  }
+  tufts.instanceMatrix.needsUpdate = true;
+  tufts.instanceColor.needsUpdate = true;
+
+  const grassCells = new Map();      // "cx,cz" → слоты пула этой ячейки
+  const grassFree = [];              // свободные слоты
+  for (let i = GRASS_POOL - 1; i >= 0; i--) grassFree.push(i);
+  let grassCX = 1e9, grassCZ = 1e9;
+
+  function syncGrass(px, pz) {
+    if (Math.abs(px - grassCX) < 2.5 && Math.abs(pz - grassCZ) < 2.5) return;
+    grassCX = px; grassCZ = pz;
+    const R = GRASS_RAD, GC = GRASS_CELL;
+    const c0 = Math.floor((px - R) / GC), c1 = Math.floor((px + R) / GC);
+    const z0 = Math.floor((pz - R) / GC), z1 = Math.floor((pz + R) / GC);
+    const need = new Set();
+    for (let cx = c0; cx <= c1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const dx = cx * GC + GC / 2 - px, dz = cz * GC + GC / 2 - pz;
+        if (dx * dx + dz * dz > (R + GC) * (R + GC)) continue;
+        need.add(cx + ',' + cz);
+      }
+    }
+    // ушли за радиус — их слоты освобождаем (кустики «переезжают» на дальний край)
+    grassCells.forEach(function (slots, key) {
+      if (need.has(key)) return;
+      for (let i = 0; i < slots.length; i++) {
+        tufts.setMatrixAt(slots[i], hideM4);
+        grassFree.push(slots[i]);
+      }
+      grassCells.delete(key);
+    });
+    // новые ячейки на краю радиуса: позиции/размер/цвет — из хеша ячейки (всегда одинаковые)
+    need.forEach(function (key) {
+      if (grassCells.has(key)) return;
+      const parts = key.split(',');
+      const cx = parseInt(parts[0], 10), cz = parseInt(parts[1], 10);
+      const slots = [];
+      for (let k = 0; k < GRASS_PER; k++) {
+        if (grassFree.length === 0) break;
+        const x = cx * GC + grassHash(cx, cz, k * 7 + 1) * GC;
+        const z = cz * GC + grassHash(cx, cz, k * 7 + 2) * GC;
+        if (z < BEACH_Z + 0.7) continue;                   // кустики только на лугу, не на песке
+        const slot = grassFree.pop();
+        tuftP.set(x, 0, z);
+        tuftQ.setFromAxisAngle(tuftAxisY, grassHash(cx, cz, k * 7 + 3) * Math.PI * 2);
+        tuftS.set(0.68 + grassHash(cx, cz, k * 7 + 4) * 0.60,
+                  0.36 + grassHash(cx, cz, k * 7 + 5) * 0.42,
+                  0.68 + grassHash(cx, cz, k * 7 + 4) * 0.60);
+        tuftM4.compose(tuftP, tuftQ, tuftS);
+        tufts.setMatrixAt(slot, tuftM4);
+        const shade = 0.90 + grassHash(cx, cz, k * 7 + 6) * 0.30;
+        const warm = grassHash(cx, cz, k * 7 + 7) * 0.12;
+        tufts.setColorAt(slot, tuftC.setRGB(shade * (0.94 + warm), shade, shade * (0.86 - warm * 0.4)));
+        slots.push(slot);
+      }
+      if (slots.length) grassCells.set(key, slots);
+    });
+    tufts.instanceMatrix.needsUpdate = true;
+    tufts.instanceColor.needsUpdate = true;
+  }
+
+  // ---------- песок ----------
+  // Диффузная canvas-текстура (пятна, ветровая рябь, крупинки, редкие ракушки/камешки)
+  // + bump-карта той же ряби: песок перестаёт быть ровной заливкой.
+  function sandTexture() {
+    const S = 512;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    const hv = document.createElement('canvas');
+    hv.width = hv.height = S;
+    const h = hv.getContext('2d');
+
+    g.fillStyle = '#d6c191';
+    g.fillRect(0, 0, S, S);
+    h.fillStyle = '#6a6a6a';
+    h.fillRect(0, 0, S, S);
+
+    function wrapDraw(x, y, m, fn) {
+      for (let ix = -1; ix <= 1; ix++) {
+        for (let iy = -1; iy <= 1; iy++) {
+          if (ix === -1 && x > m) continue;
+          if (ix === 1 && x < S - m) continue;
+          if (iy === -1 && y > m) continue;
+          if (iy === 1 && y < S - m) continue;
+          fn(x + ix * S, y + iy * S);
+        }
+      }
+    }
+    function strokePath(ctx, pts, dy) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1] + dy);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1] + dy);
+      ctx.stroke();
+    }
+
+    // крупные пятна: чуть темнее/светлее, тёплые и холодные оттенки
+    for (let i = 0; i < 130; i++) {
+      const x = Math.random() * S, y = Math.random() * S, r = 20 + Math.random() * 70;
+      g.fillStyle = 'hsla(' + (34 + Math.random() * 16) + ',' + (30 + Math.random() * 22) + '%,' +
+                    (56 + Math.random() * 26) + '%,0.07)';
+      wrapDraw(x, y, r, function (px, py) { g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill(); });
+    }
+
+    // ветровая рябь: волнистые линии (целые гармоники — шва не видно), тень ложбины + свет гребня
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    h.lineJoin = 'round'; h.lineCap = 'round';
+    for (let k = 0; k < 15; k++) {
+      const y0 = (k + 0.35 + Math.random() * 0.3) * S / 15;
+      const amp = 3 + Math.random() * 5;
+      const n1 = 2 + Math.floor(Math.random() * 2);
+      const n2 = 5 + Math.floor(Math.random() * 3);
+      const p1 = Math.random() * 6.28, p2 = Math.random() * 6.28;
+      const pts = [];
+      for (let x = 0; x <= S; x += 4) {
+        const ph = x / S * Math.PI * 2;
+        pts.push([x, y0 + amp * Math.sin(ph * n1 + p1) + amp * 0.35 * Math.sin(ph * n2 + p2)]);
+      }
+      for (let dy = -S; dy <= S; dy += S) {         // линия уходит за верх/низ — копия с другой стороны
+        g.strokeStyle = 'rgba(120, 95, 55, 0.14)'; g.lineWidth = 2.6; strokePath(g, pts, dy);
+        g.strokeStyle = 'rgba(255, 244, 215, 0.14)'; g.lineWidth = 2.0; strokePath(g, pts, dy + 2.8);
+        h.strokeStyle = 'rgba(190,190,190,0.35)'; h.lineWidth = 3.2; strokePath(h, pts, dy);
+        h.strokeStyle = 'rgba(70,70,70,0.30)'; h.lineWidth = 2.6; strokePath(h, pts, dy + 3.4);
+      }
+    }
+
+    // крупинки песка
+    for (let i = 0; i < 12000; i++) {
+      const x = Math.random() * S, y = Math.random() * S, s = 0.8 + Math.random() * 1.6;
+      g.fillStyle = 'hsla(' + (34 + Math.random() * 18) + ',' + (26 + Math.random() * 30) + '%,' +
+                    (36 + Math.random() * 56) + '%,' + (0.10 + Math.random() * 0.28) + ')';
+      const hc = Math.random() < 0.5 ? 'rgba(150,150,150,0.35)' : 'rgba(40,40,40,0.35)';
+      wrapDraw(x, y, 4, function (px, py) {
+        g.fillRect(px, py, s, s);
+        if (i % 2 === 0) { h.fillStyle = hc; h.fillRect(px, py, s, s); }
+      });
+    }
+
+    // редкие ракушки и камешки
+    for (let i = 0; i < 26; i++) {
+      const x = Math.random() * S, y = Math.random() * S;
+      const shell = Math.random() < 0.45;
+      const a = Math.random() * Math.PI, b = 1.6 + Math.random() * 3.4;
+      const rx = b, ry = b * (0.55 + Math.random() * 0.35);
+      g.fillStyle = shell ? 'rgba(250,246,232,0.85)'
+        : 'rgba(' + (120 + Math.random() * 50) + ',' + (95 + Math.random() * 40) + ',' +
+          (65 + Math.random() * 30) + ',0.7)';
+      wrapDraw(x, y, b + 2, function (px, py) { g.beginPath(); g.ellipse(px, py, rx, ry, a, 0, Math.PI * 2); g.fill(); });
+      h.fillStyle = 'rgba(230,230,230,0.6)';
+      wrapDraw(x, y, b + 2, function (px, py) { h.beginPath(); h.ellipse(px, py, rx, b * 0.6, a, 0, Math.PI * 2); h.fill(); });
+    }
+
+    function fin(c, srgb) {
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      if (srgb) {
+        if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+        else t.encoding = THREE.sRGBEncoding;
+      }
+      return t;
+    }
+    return { map: fin(cv, true), bump: fin(hv, false) };
+  }
+
+  const sandOut = sandTexture();
+  const sandTex = sandOut.map;
   sandTex.repeat.set(500, 20);
-  const sandMat = new THREE.MeshStandardMaterial({ map: sandTex, roughness: 1, metalness: 0, vertexColors: true });
+  const sandBump = sandOut.bump;
+  sandBump.repeat.copy(sandTex.repeat);
+  const sandMat = new THREE.MeshStandardMaterial({
+    map: sandTex, bumpMap: sandBump, bumpScale: 0.18,
+    roughness: 1, metalness: 0, vertexColors: true
+  });
+
+  // слегка неровный песок на сухой части пляжа; у кромки воды — ноль, чтобы не сдвигать линию прибоя
+  function duneH(x, z) {
+    let a = (z + 18) / 30;                         // 0 у z = -18 … 1 у z = +12
+    a = a < 0 ? 0 : a > 1 ? 1 : a;
+    a = a * a * (3 - 2 * a);
+    const n = Math.sin(x * 0.09 + Math.sin(z * 0.13) * 1.6) * 0.5
+            + Math.sin(x * 0.21 - z * 0.17 + 1.3) * 0.3
+            + Math.sin(x * 0.045 + z * 0.31 + 0.7) * 0.2;
+    return 0.055 * a * n;
+  }
 
   // полоса пляжа с уклоном к воде
-  const sandGeo = new THREE.PlaneGeometry(4000, 160, 1, 80);
+  const sandGeo = new THREE.PlaneGeometry(4000, 160, 600, 48);
   sandGeo.rotateX(-Math.PI / 2);
   sandGeo.translate(0, 0, -50);          // z от 30 (стык с травой) до -130
   const sp = sandGeo.attributes.position;
-  for (let i = 0; i < sp.count; i++) sp.setY(i, terrainHeight(sp.getZ(i)));
-  // мокрый песок у кромки воды: тёмная полоса там, куда набегает прибой
+  for (let i = 0; i < sp.count; i++) sp.setY(i, terrainHeight(sp.getZ(i)) + duneH(sp.getX(i), sp.getZ(i)));
+  // мокрый песок у кромки воды: тёмная полоса там, куда набегает прибой + лёгкая пятнистость
   const sandCols = new Float32Array(sp.count * 3);
   for (let i = 0; i < sp.count; i++) {
-    const z = sp.getZ(i);
+    const x = sp.getX(i), z = sp.getZ(i);
     let wet = 1 - Math.max(0, Math.min(1, (z + 12) / 10));         // мокро до z ≈ -12, к -2 высыхает
     wet *= Math.max(0, Math.min(1, (z + 55) / 25));                // глубже под водой дно снова светлеет
-    sandCols[i * 3] = 1 - wet * 0.30;
-    sandCols[i * 3 + 1] = 1 - wet * 0.32;
-    sandCols[i * 3 + 2] = 1 - wet * 0.38;
+    const m = 0.95 + 0.085 * Math.sin(x * 0.045 + 2.0 * Math.sin(z * 0.07)) * Math.sin(z * 0.11 + x * 0.021);
+    sandCols[i * 3] = (1 - wet * 0.30) * m;
+    sandCols[i * 3 + 1] = (1 - wet * 0.32) * m;
+    sandCols[i * 3 + 2] = (1 - wet * 0.38) * m * 0.99;
   }
   sandGeo.setAttribute('color', new THREE.Float32BufferAttribute(sandCols, 3));
   sandGeo.computeVertexNormals();
@@ -1265,6 +1581,10 @@
     waterUniforms.uPlayer.value.set(player.position.x, player.position.z);
     waterUniforms.uRipAmp.value = wetMix * (0.30 + 0.70 * Math.min(1, hSpeed / RUN));
     updateSplashes(dt);
+
+    // трава: поле привязано к миру (кустики не переставляются), верхушки качаются от ветра
+    grassWind.value = tSec;
+    syncGrass(player.position.x, player.position.z);
 
     // звук: прибой громче при подходе к воде, под водой всё глуше; ветер под водой стихает
     if (sound.ctx) {
