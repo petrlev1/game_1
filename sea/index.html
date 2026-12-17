@@ -24,6 +24,18 @@
     opacity: 0; transition: opacity .2s ease;
   }
   #lock.on { opacity: 1; }
+  #snd {
+    position: fixed; right: 14px; top: 14px; z-index: 7;
+    width: 40px; height: 40px; padding: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; background: rgba(0, 0, 0, .38); border: 0;
+    border-radius: 10px; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  #snd:hover { background: rgba(0, 0, 0, .52); }
+  #snd .mute { display: none; }
+  #snd.off .waves { display: none; }
+  #snd.off .mute { display: inline; }
+  #snd.off { color: rgba(255, 255, 255, .6); }
   #uw {
     position: fixed; inset: 0; pointer-events: none; opacity: 0;
     background: radial-gradient(ellipse at 50% 35%, rgba(80,180,195,.10) 0%, rgba(8,52,82,.50) 100%);
@@ -34,6 +46,19 @@
 <div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · WASD — идти · Shift — бег · Пробел — прыжок · колесо — зум · M — звук</div>
 <div id="lock">Мышь захвачена игрой · Esc или правая кнопка — освободить</div>
 <div id="uw"></div>
+<button id="snd" type="button" title="Звук: вкл (M)" aria-label="Звук" aria-pressed="true">
+  <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+    <path d="M3.6 9.3h3.3L11.4 5.7v12.6l-4.5-3.6H3.6z" fill="currentColor"/>
+    <g class="waves" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <path d="M14.1 9.2a4.1 4.1 0 0 1 0 5.6"/>
+      <path d="M16.8 6.7a7.8 7.8 0 0 1 0 10.6"/>
+    </g>
+    <g class="mute" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <path d="M14.3 9.5l4.6 5"/>
+      <path d="M18.9 9.5l-4.6 5"/>
+    </g>
+  </svg>
+</button>
 <script src="three.min.js"></script>
 <script>
 (function () {
@@ -898,9 +923,21 @@
     if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
   }
 
+  const sndBtn = document.getElementById('snd');
+  function syncSoundBtn() {
+    sndBtn.classList.toggle('off', !sound.on);
+    sndBtn.title = sound.on ? 'Звук: вкл (M)' : 'Звук: выкл (M)';
+    sndBtn.setAttribute('aria-pressed', sound.on ? 'true' : 'false');
+  }
+  sndBtn.addEventListener('click', function () {
+    startAudio();
+    toggleSound();
+  });
+
   function toggleSound() {
     sound.on = !sound.on;
     if (sound.ctx) sound.master.gain.setTargetAtTime(sound.on ? 0.55 : 0, sound.ctx.currentTime, 0.12);
+    syncSoundBtn();
     showHint(2500);
   }
 
