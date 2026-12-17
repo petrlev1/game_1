@@ -24,6 +24,18 @@
     opacity: 0; transition: opacity .2s ease;
   }
   #lock.on { opacity: 1; }
+  #snd {
+    position: fixed; right: 14px; top: 14px; z-index: 7;
+    width: 40px; height: 40px; padding: 0;
+    display: flex; align-items: center; justify-content: center;
+    color: #fff; background: rgba(0, 0, 0, .38); border: 0;
+    border-radius: 10px; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  }
+  #snd:hover { background: rgba(0, 0, 0, .52); }
+  #snd .mute { display: none; }
+  #snd.off .waves { display: none; }
+  #snd.off .mute { display: inline; }
+  #snd.off { color: rgba(255, 255, 255, .6); }
   #uw {
     position: fixed; inset: 0; pointer-events: none; opacity: 0;
     background: radial-gradient(ellipse at 50% 35%, rgba(80,180,195,.10) 0%, rgba(8,52,82,.50) 100%);
@@ -31,9 +43,22 @@
 </style>
 </head>
 <body>
-<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · WASD — идти · Shift — бег · Пробел — прыжок · колесо — зум</div>
+<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · W/S — вперёд/назад · A/D — поворот персонажа · Shift — бег · Пробел — прыжок · Q/E — всплыть/погрузиться (в воде) · колесо — зум · M — звук</div>
 <div id="lock">Мышь захвачена игрой · Esc или правая кнопка — освободить</div>
 <div id="uw"></div>
+<button id="snd" type="button" title="Звук: вкл (M)" aria-label="Звук" aria-pressed="true">
+  <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+    <path d="M3.6 9.3h3.3L11.4 5.7v12.6l-4.5-3.6H3.6z" fill="currentColor"/>
+    <g class="waves" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <path d="M14.1 9.2a4.1 4.1 0 0 1 0 5.6"/>
+      <path d="M16.8 6.7a7.8 7.8 0 0 1 0 10.6"/>
+    </g>
+    <g class="mute" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
+      <path d="M14.3 9.5l4.6 5"/>
+      <path d="M18.9 9.5l-4.6 5"/>
+    </g>
+  </svg>
+</button>
 <script src="three.min.js"></script>
 <script>
 (function () {
@@ -74,53 +99,102 @@
   sun.target = sunTarget;
 
   // ---------- трава ----------
+  // Трава: диффузная canvas-текстура (крупные пятна, кустики, тысячи травинок с бликами)
+  // + bump-карта из тех же травинок — от солнечного света появляется рельеф.
   function grassTexture() {
     const S = 512;
     const cv = document.createElement('canvas');
     cv.width = cv.height = S;
     const g = cv.getContext('2d');
+    const hv = document.createElement('canvas');
+    hv.width = hv.height = S;
+    const h = hv.getContext('2d');
 
-    function paint(dx, dy) {
-      g.save();
-      g.translate(dx, dy);
+    g.fillStyle = '#3d7f2c';
+    g.fillRect(0, 0, S, S);
+    h.fillStyle = '#6e6e6e';
+    h.fillRect(0, 0, S, S);
 
-      g.fillStyle = '#3f8a2e';
-      g.fillRect(0, 0, S, S);
-
-      // крупные пятна оттенка
-      for (let i = 0; i < 160; i++) {
-        const x = Math.random() * S, y = Math.random() * S, r = 14 + Math.random() * 46;
-        g.fillStyle = 'hsla(' + (98 + Math.random() * 26) + ',' + (34 + Math.random() * 22) + '%,' +
-                      (22 + Math.random() * 15) + '%,0.10)';
-        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    // бесшовность: элемент, задевающий край, дорисовывается с противоположной стороны
+    function wrapDraw(x, y, m, fn) {
+      for (let ix = -1; ix <= 1; ix++) {
+        for (let iy = -1; iy <= 1; iy++) {
+          if (ix === -1 && x > m) continue;
+          if (ix === 1 && x < S - m) continue;
+          if (iy === -1 && y > m) continue;
+          if (iy === 1 && y < S - m) continue;
+          fn(x + ix * S, y + iy * S);
+        }
       }
-
-      // травинки
-      for (let i = 0; i < 8000; i++) {
-        const x = Math.random() * S, y = Math.random() * S;
-        const h = 2 + Math.random() * 6;
-        const lean = (Math.random() - 0.5) * 3;
-        g.strokeStyle = 'hsla(' + (90 + Math.random() * 30) + ',' + (38 + Math.random() * 30) + '%,' +
-                        (23 + Math.random() * 24) + '%,' + (0.25 + Math.random() * 0.55) + ')';
-        g.lineWidth = 1 + Math.random() * 0.9;
-        g.beginPath();
-        g.moveTo(x, y);
-        g.quadraticCurveTo(x + lean * 0.5, y - h * 0.6, x + lean, y - h);
-        g.stroke();
-      }
-      g.restore();
     }
 
-    // рисуем с переносом по краям — текстура тайлится без швов
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) paint(dx * S, dy * S);
+    // крупные пятна: светлее/темнее/желтее — луг не однотонный
+    for (let i = 0; i < 170; i++) {
+      const x = Math.random() * S, y = Math.random() * S, r = 18 + Math.random() * 60;
+      g.fillStyle = 'hsla(' + (78 + Math.random() * 34) + ',' + (36 + Math.random() * 24) + '%,' +
+                    (20 + Math.random() * 24) + '%,0.12)';
+      wrapDraw(x, y, r, function (px, py) { g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill(); });
+    }
 
-    const t = new THREE.CanvasTexture(cv);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(700, 700);
-    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
-    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
-    else t.encoding = THREE.sRGBEncoding;
-    return t;
+    // травинка: штрих на «цвете» + бугорок рельефа на bump-карте
+    function blade(x, y, hgt, lean, w, hue, sat, lum, a) {
+      g.strokeStyle = 'hsla(' + hue + ',' + sat + '%,' + lum + '%,' + a + ')';
+      g.lineWidth = w;
+      g.lineCap = 'round';
+      g.beginPath();
+      g.moveTo(x, y);
+      g.quadraticCurveTo(x + lean * 0.4, y - hgt * 0.62, x + lean, y - hgt);
+      g.stroke();
+      h.strokeStyle = 'rgba(205,205,205,0.34)';
+      h.lineWidth = w + 0.5;
+      h.lineCap = 'round';
+      h.beginPath();
+      h.moveTo(x + 0.8, y + 0.4);
+      h.quadraticCurveTo(x + lean * 0.4 + 0.8, y - hgt * 0.62, x + lean + 0.8, y - hgt + 0.4);
+      h.stroke();
+    }
+    // мелкие крапинки без направления — разбивают «штриховку» газона
+    for (let i = 0; i < 5200; i++) {
+      const x = Math.random() * S, y = Math.random() * S, s = 1 + Math.random() * 2.2;
+      g.fillStyle = 'hsla(' + (76 + Math.random() * 44) + ',' + (32 + Math.random() * 28) + '%,' +
+                    (18 + Math.random() * 34) + '%,' + (0.10 + Math.random() * 0.22) + ')';
+      wrapDraw(x, y, 4, function (px, py) { g.fillRect(px, py, s, s); });
+    }
+
+    // кочки-пучки (3–6 травинок из одной точки)
+    for (let i = 0; i < 900; i++) {
+      const cx = Math.random() * S, cy = Math.random() * S;
+      const n = 3 + Math.floor(Math.random() * 4);
+      for (let k = 0; k < n; k++) {
+        const bx = cx + (Math.random() - 0.5) * 4, by = cy + (Math.random() - 0.5) * 3;
+        const hgt = 3 + Math.random() * 7, lean = (Math.random() - 0.5) * 3.4, w = 0.8 + Math.random() * 0.7;
+        const hue = 86 + Math.random() * 34, sat = 38 + Math.random() * 28, lum = 22 + Math.random() * 24, a = 0.34 + Math.random() * 0.32;
+        wrapDraw(bx, by, 14, function (px, py) { blade(px, py, hgt, lean, w, hue, sat, lum, a); });
+      }
+    }
+    // одиночные травинки (редкие — сухие/жёлтые)
+    for (let i = 0; i < 6500; i++) {
+      const x = Math.random() * S, y = Math.random() * S;
+      const dry = Math.random() < 0.06;
+      const hgt = 2 + Math.random() * 5.5, lean = (Math.random() - 0.5) * 2.8, w = 0.7 + Math.random() * 0.6;
+      const hue = dry ? 52 + Math.random() * 16 : 84 + Math.random() * 36;
+      const sat = 36 + Math.random() * 30;
+      const lum = dry ? 34 + Math.random() * 18 : 24 + Math.random() * 26;
+      const a = 0.2 + Math.random() * 0.32;
+      wrapDraw(x, y, 14, function (px, py) { blade(px, py, hgt, lean, w, hue, sat, lum, a); });
+    }
+
+    function fin(c, srgb) {
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      if (srgb) {
+        if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+        else t.encoding = THREE.sRGBEncoding;
+      }
+      return t;
+    }
+    return { map: fin(cv, true), bump: fin(hv, false) };
   }
 
   // ---------- рельеф: трава, пляж, море ----------
@@ -133,75 +207,401 @@
     return -3.0;
   }
 
-  // трава — от линии пляжа вглубь суши
-  const grassTex = grassTexture();
+  // трава — от линии пляжа вглубь суши; крупные пятна цвета — вершинными цветами
+  const grassOut = grassTexture();
+  const grassTex = grassOut.map;
   grassTex.repeat.set(700, 700 * 1970 / 4000);
+  const grassBump = grassOut.bump;
+  grassBump.repeat.copy(grassTex.repeat);
+  const groundGeo = new THREE.PlaneGeometry(4000, 1970, 128, 63);
+  {
+    const gp = groundGeo.attributes.position;
+    const gcols = new Float32Array(gp.count * 3);
+    for (let i = 0; i < gp.count; i++) {
+      const x = gp.getX(i), y = gp.getY(i);
+      const n = Math.sin(x * 0.023 + Math.sin(y * 0.017) * 2.2) * 0.5
+              + Math.sin(x * 0.061 - y * 0.043 + 1.7) * 0.3
+              + Math.sin(x * 0.013 + y * 0.031 + 0.6) * 0.2;
+      const m = 0.86 + 0.22 * (n * 0.5 + 0.5);          // 0.86..1.08: пятна темнее/светлее
+      gcols[i * 3] = m * (1.02 + 0.05 * n);             // «светлые» пятна чуть желтее
+      gcols[i * 3 + 1] = m;
+      gcols[i * 3 + 2] = m * 0.93;
+    }
+    groundGeo.setAttribute('color', new THREE.Float32BufferAttribute(gcols, 3));
+  }
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(4000, 1970),
-    new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1, metalness: 0 })
+    groundGeo,
+    new THREE.MeshStandardMaterial({
+      map: grassTex, bumpMap: grassBump, bumpScale: 0.04,
+      roughness: 1, metalness: 0, vertexColors: true
+    })
   );
   ground.rotation.x = -Math.PI / 2;
   ground.position.z = BEACH_Z + 985;
   ground.receiveShadow = true;
   scene.add(ground);
 
-  function sandTexture() {
-    const S = 512;
+  // ---------- 3D-трава: кустики травинок вокруг игрока (InstancedMesh) ----------
+  // Плоскость луга без них «плоская»: кустик — две скрещённые карточки с нарисованными травинками
+  // (alpha-test), верхушки покачиваются от ветра; поле следует за игроком (переставляется через ~9 м).
+  function tuftTexture() {
+    const S = 128;
     const cv = document.createElement('canvas');
     cv.width = cv.height = S;
     const g = cv.getContext('2d');
-    function paint(dx, dy) {
-      g.save(); g.translate(dx, dy);
-      g.fillStyle = '#e3cf9e';
-      g.fillRect(0, 0, S, S);
-      for (let i = 0; i < 120; i++) {
-        const x = Math.random() * S, y = Math.random() * S, r = 20 + Math.random() * 60;
-        g.fillStyle = 'hsla(' + (38 + Math.random() * 14) + ',' + (40 + Math.random() * 20) + '%,' +
-                      (62 + Math.random() * 24) + '%,0.08)';
-        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
-      }
-      for (let i = 0; i < 9000; i++) {
-        const x = Math.random() * S, y = Math.random() * S;
-        g.fillStyle = 'hsla(' + (36 + Math.random() * 18) + ',' + (30 + Math.random() * 30) + '%,' +
-                      (45 + Math.random() * 45) + '%,' + (0.12 + Math.random() * 0.3) + ')';
-        g.fillRect(x, y, 1 + Math.random() * 1.4, 1 + Math.random() * 1.4);
-      }
-      g.restore();
+    g.lineCap = 'round';
+    for (let i = 0; i < 15; i++) {
+      const bx = 20 + Math.random() * 88;
+      const hgt = 52 + Math.random() * 66;
+      const lean = (Math.random() - 0.5) * 40;
+      const w = 2.6 + Math.random() * 2.2;
+      const hue = 86 + Math.random() * 30;
+      const gr = g.createLinearGradient(0, S, 0, S - hgt);
+      gr.addColorStop(0, 'hsla(' + hue + ',48%,29%,0.97)');
+      gr.addColorStop(0.6, 'hsla(' + (hue + 4) + ',54%,43%,0.97)');
+      gr.addColorStop(1, 'hsla(' + (hue + 10) + ',60%,58%,0.97)');
+      g.strokeStyle = gr;
+      g.lineWidth = w;
+      g.beginPath();
+      g.moveTo(bx, S + 2);
+      g.quadraticCurveTo(bx + lean * 0.35, S - hgt * 0.6, bx + lean, S - hgt);
+      g.stroke();
     }
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) paint(dx * S, dy * S);
     const t = new THREE.CanvasTexture(cv);
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    t.anisotropy = 2;
     if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
     else t.encoding = THREE.sRGBEncoding;
     return t;
   }
 
-  const sandTex = sandTexture();
+  function tuftGeometry() {
+    const w = 0.5, h = 0.5;
+    const pos = [], uv = [], nor = [], idx = [];
+    for (let k = 0; k < 2; k++) {
+      const a = k * Math.PI / 2 + 0.4;
+      const dx = Math.sin(a) * w, dz = Math.cos(a) * w;
+      const b = k * 4;
+      pos.push(-dx, 0, -dz,  dx, 0, dz,  dx, h, dz,  -dx, h, -dz);
+      uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+      nor.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);   // нормаль вверх — трава освещена ровно, как газон
+      idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    geo.setIndex(idx);
+    return geo;
+  }
+
+  // Поле травы привязано к мировым ячейкам (детерминированный хеш): каждый кустик всегда стоит
+  // на своём месте, поэтому при движении трава не переставляется — меняются только ячейки,
+  // ушедшие за край радиуса (новые появляются вдали, уже на своих постоянных координатах).
+  const GRASS_CELL = 6;           // размер ячейки, м
+  const GRASS_PER = 22;           // кустиков на ячейку (~0.6 на м²)
+  const GRASS_RAD = 85;           // радиус поля травы вокруг игрока, м
+  const GRASS_POOL = 14000;       // размер пула инстансов (с запасом на круг радиуса GRASS_RAD)
+
+  function grassHash(x, y, s) {
+    let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 144665) + 1013904223) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967296;
+  }
+
+  const grassWind = { value: 0 };
+  const tuftMat = new THREE.MeshStandardMaterial({
+    map: tuftTexture(), alphaTest: 0.22, side: THREE.DoubleSide, roughness: 1, metalness: 0
+  });
+  tuftMat.onBeforeCompile = function (shader) {
+    shader.uniforms.uTime = grassWind;
+    shader.vertexShader = 'uniform float uTime;\n' + shader.vertexShader.replace('#include <begin_vertex>',
+      '#include <begin_vertex>\n' +
+      '#ifdef USE_INSTANCING\n' +
+      '  float gph = instanceMatrix[3][0] * 0.37 + instanceMatrix[3][2] * 0.29;\n' +
+      '  float gsw = sin(uTime * 1.5 + gph) * 0.10 + sin(uTime * 2.6 + gph * 1.7) * 0.045;\n' +
+      '  transformed.x += gsw * uv.y * uv.y;\n' +
+      '  transformed.z += gsw * 0.55 * uv.y * uv.y;\n' +
+      '#endif\n');
+  };
+  const tufts = new THREE.InstancedMesh(tuftGeometry(), tuftMat, GRASS_POOL);
+  tufts.frustumCulled = false;
+  scene.add(tufts);
+
+  const tuftM4 = new THREE.Matrix4(), tuftQ = new THREE.Quaternion(), tuftP = new THREE.Vector3(), tuftS = new THREE.Vector3();
+  const tuftAxisY = new THREE.Vector3(0, 1, 0), tuftC = new THREE.Color();
+  const hideM4 = new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001);
+  for (let i = 0; i < GRASS_POOL; i++) {
+    tufts.setMatrixAt(i, hideM4);
+    tufts.setColorAt(i, tuftC.setRGB(1, 1, 1));
+  }
+  tufts.instanceMatrix.needsUpdate = true;
+  tufts.instanceColor.needsUpdate = true;
+
+  const grassCells = new Map();      // "cx,cz" → слоты пула этой ячейки
+  const grassFree = [];              // свободные слоты
+  for (let i = GRASS_POOL - 1; i >= 0; i--) grassFree.push(i);
+  let grassCX = 1e9, grassCZ = 1e9;
+
+  function syncGrass(px, pz) {
+    if (Math.abs(px - grassCX) < 2.5 && Math.abs(pz - grassCZ) < 2.5) return;
+    grassCX = px; grassCZ = pz;
+    const R = GRASS_RAD, GC = GRASS_CELL;
+    const c0 = Math.floor((px - R) / GC), c1 = Math.floor((px + R) / GC);
+    const z0 = Math.floor((pz - R) / GC), z1 = Math.floor((pz + R) / GC);
+    const need = new Set();
+    for (let cx = c0; cx <= c1; cx++) {
+      for (let cz = z0; cz <= z1; cz++) {
+        const dx = cx * GC + GC / 2 - px, dz = cz * GC + GC / 2 - pz;
+        if (dx * dx + dz * dz > (R + GC) * (R + GC)) continue;
+        need.add(cx + ',' + cz);
+      }
+    }
+    // ушли за радиус — их слоты освобождаем (кустики «переезжают» на дальний край)
+    grassCells.forEach(function (slots, key) {
+      if (need.has(key)) return;
+      for (let i = 0; i < slots.length; i++) {
+        tufts.setMatrixAt(slots[i], hideM4);
+        grassFree.push(slots[i]);
+      }
+      grassCells.delete(key);
+    });
+    // новые ячейки на краю радиуса: позиции/размер/цвет — из хеша ячейки (всегда одинаковые)
+    need.forEach(function (key) {
+      if (grassCells.has(key)) return;
+      const parts = key.split(',');
+      const cx = parseInt(parts[0], 10), cz = parseInt(parts[1], 10);
+      const slots = [];
+      for (let k = 0; k < GRASS_PER; k++) {
+        if (grassFree.length === 0) break;
+        const x = cx * GC + grassHash(cx, cz, k * 7 + 1) * GC;
+        const z = cz * GC + grassHash(cx, cz, k * 7 + 2) * GC;
+        if (z < BEACH_Z + 0.7) continue;                   // кустики только на лугу, не на песке
+        const slot = grassFree.pop();
+        tuftP.set(x, 0, z);
+        tuftQ.setFromAxisAngle(tuftAxisY, grassHash(cx, cz, k * 7 + 3) * Math.PI * 2);
+        tuftS.set(0.68 + grassHash(cx, cz, k * 7 + 4) * 0.60,
+                  0.36 + grassHash(cx, cz, k * 7 + 5) * 0.42,
+                  0.68 + grassHash(cx, cz, k * 7 + 4) * 0.60);
+        tuftM4.compose(tuftP, tuftQ, tuftS);
+        tufts.setMatrixAt(slot, tuftM4);
+        const shade = 0.90 + grassHash(cx, cz, k * 7 + 6) * 0.30;
+        const warm = grassHash(cx, cz, k * 7 + 7) * 0.12;
+        tufts.setColorAt(slot, tuftC.setRGB(shade * (0.94 + warm), shade, shade * (0.86 - warm * 0.4)));
+        slots.push(slot);
+      }
+      if (slots.length) grassCells.set(key, slots);
+    });
+    tufts.instanceMatrix.needsUpdate = true;
+    tufts.instanceColor.needsUpdate = true;
+  }
+
+  // ---------- песок ----------
+  // Диффузная canvas-текстура (пятна, ветровая рябь, крупинки, редкие ракушки/камешки)
+  // + bump-карта той же ряби: песок перестаёт быть ровной заливкой.
+  function sandTexture() {
+    const S = 512;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    const hv = document.createElement('canvas');
+    hv.width = hv.height = S;
+    const h = hv.getContext('2d');
+
+    g.fillStyle = '#d6c191';
+    g.fillRect(0, 0, S, S);
+    h.fillStyle = '#6a6a6a';
+    h.fillRect(0, 0, S, S);
+
+    function wrapDraw(x, y, m, fn) {
+      for (let ix = -1; ix <= 1; ix++) {
+        for (let iy = -1; iy <= 1; iy++) {
+          if (ix === -1 && x > m) continue;
+          if (ix === 1 && x < S - m) continue;
+          if (iy === -1 && y > m) continue;
+          if (iy === 1 && y < S - m) continue;
+          fn(x + ix * S, y + iy * S);
+        }
+      }
+    }
+    function strokePath(ctx, pts, dy) {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1] + dy);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1] + dy);
+      ctx.stroke();
+    }
+
+    // крупные пятна: чуть темнее/светлее, тёплые и холодные оттенки
+    for (let i = 0; i < 130; i++) {
+      const x = Math.random() * S, y = Math.random() * S, r = 20 + Math.random() * 70;
+      g.fillStyle = 'hsla(' + (34 + Math.random() * 16) + ',' + (30 + Math.random() * 22) + '%,' +
+                    (56 + Math.random() * 26) + '%,0.07)';
+      wrapDraw(x, y, r, function (px, py) { g.beginPath(); g.arc(px, py, r, 0, Math.PI * 2); g.fill(); });
+    }
+
+    // ветровая рябь: волнистые линии (целые гармоники — шва не видно), тень ложбины + свет гребня
+    g.lineJoin = 'round'; g.lineCap = 'round';
+    h.lineJoin = 'round'; h.lineCap = 'round';
+    for (let k = 0; k < 15; k++) {
+      const y0 = (k + 0.35 + Math.random() * 0.3) * S / 15;
+      const amp = 3 + Math.random() * 5;
+      const n1 = 2 + Math.floor(Math.random() * 2);
+      const n2 = 5 + Math.floor(Math.random() * 3);
+      const p1 = Math.random() * 6.28, p2 = Math.random() * 6.28;
+      const pts = [];
+      for (let x = 0; x <= S; x += 4) {
+        const ph = x / S * Math.PI * 2;
+        pts.push([x, y0 + amp * Math.sin(ph * n1 + p1) + amp * 0.35 * Math.sin(ph * n2 + p2)]);
+      }
+      for (let dy = -S; dy <= S; dy += S) {         // линия уходит за верх/низ — копия с другой стороны
+        g.strokeStyle = 'rgba(120, 95, 55, 0.14)'; g.lineWidth = 2.6; strokePath(g, pts, dy);
+        g.strokeStyle = 'rgba(255, 244, 215, 0.14)'; g.lineWidth = 2.0; strokePath(g, pts, dy + 2.8);
+        h.strokeStyle = 'rgba(190,190,190,0.35)'; h.lineWidth = 3.2; strokePath(h, pts, dy);
+        h.strokeStyle = 'rgba(70,70,70,0.30)'; h.lineWidth = 2.6; strokePath(h, pts, dy + 3.4);
+      }
+    }
+
+    // крупинки песка
+    for (let i = 0; i < 12000; i++) {
+      const x = Math.random() * S, y = Math.random() * S, s = 0.8 + Math.random() * 1.6;
+      g.fillStyle = 'hsla(' + (34 + Math.random() * 18) + ',' + (26 + Math.random() * 30) + '%,' +
+                    (36 + Math.random() * 56) + '%,' + (0.10 + Math.random() * 0.28) + ')';
+      const hc = Math.random() < 0.5 ? 'rgba(150,150,150,0.35)' : 'rgba(40,40,40,0.35)';
+      wrapDraw(x, y, 4, function (px, py) {
+        g.fillRect(px, py, s, s);
+        if (i % 2 === 0) { h.fillStyle = hc; h.fillRect(px, py, s, s); }
+      });
+    }
+
+    // редкие ракушки и камешки
+    for (let i = 0; i < 26; i++) {
+      const x = Math.random() * S, y = Math.random() * S;
+      const shell = Math.random() < 0.45;
+      const a = Math.random() * Math.PI, b = 1.6 + Math.random() * 3.4;
+      const rx = b, ry = b * (0.55 + Math.random() * 0.35);
+      g.fillStyle = shell ? 'rgba(250,246,232,0.85)'
+        : 'rgba(' + (120 + Math.random() * 50) + ',' + (95 + Math.random() * 40) + ',' +
+          (65 + Math.random() * 30) + ',0.7)';
+      wrapDraw(x, y, b + 2, function (px, py) { g.beginPath(); g.ellipse(px, py, rx, ry, a, 0, Math.PI * 2); g.fill(); });
+      h.fillStyle = 'rgba(230,230,230,0.6)';
+      wrapDraw(x, y, b + 2, function (px, py) { h.beginPath(); h.ellipse(px, py, rx, b * 0.6, a, 0, Math.PI * 2); h.fill(); });
+    }
+
+    function fin(c, srgb) {
+      const t = new THREE.CanvasTexture(c);
+      t.wrapS = t.wrapT = THREE.RepeatWrapping;
+      t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+      if (srgb) {
+        if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+        else t.encoding = THREE.sRGBEncoding;
+      }
+      return t;
+    }
+    return { map: fin(cv, true), bump: fin(hv, false) };
+  }
+
+  const sandOut = sandTexture();
+  const sandTex = sandOut.map;
   sandTex.repeat.set(500, 20);
-  const sandMat = new THREE.MeshStandardMaterial({ map: sandTex, roughness: 1, metalness: 0, vertexColors: true });
+  const sandBump = sandOut.bump;
+  sandBump.repeat.copy(sandTex.repeat);
+  const sandMat = new THREE.MeshStandardMaterial({
+    map: sandTex, bumpMap: sandBump, bumpScale: 0.18,
+    roughness: 1, metalness: 0, vertexColors: true
+  });
+
+  // слегка неровный песок на сухой части пляжа; у кромки воды — ноль, чтобы не сдвигать линию прибоя
+  function duneH(x, z) {
+    let a = (z + 18) / 30;                         // 0 у z = -18 … 1 у z = +12
+    a = a < 0 ? 0 : a > 1 ? 1 : a;
+    a = a * a * (3 - 2 * a);
+    const n = Math.sin(x * 0.09 + Math.sin(z * 0.13) * 1.6) * 0.5
+            + Math.sin(x * 0.21 - z * 0.17 + 1.3) * 0.3
+            + Math.sin(x * 0.045 + z * 0.31 + 0.7) * 0.2;
+    return 0.055 * a * n;
+  }
 
   // полоса пляжа с уклоном к воде
-  const sandGeo = new THREE.PlaneGeometry(4000, 160, 1, 80);
+  const sandGeo = new THREE.PlaneGeometry(4000, 160, 600, 48);
   sandGeo.rotateX(-Math.PI / 2);
   sandGeo.translate(0, 0, -50);          // z от 30 (стык с травой) до -130
   const sp = sandGeo.attributes.position;
-  for (let i = 0; i < sp.count; i++) sp.setY(i, terrainHeight(sp.getZ(i)));
-  // мокрый песок у кромки воды: тёмная полоса там, куда набегает прибой
+  for (let i = 0; i < sp.count; i++) sp.setY(i, terrainHeight(sp.getZ(i)) + duneH(sp.getX(i), sp.getZ(i)));
+  // мокрый песок у кромки воды: тёмная полоса там, куда набегает прибой + лёгкая пятнистость
   const sandCols = new Float32Array(sp.count * 3);
   for (let i = 0; i < sp.count; i++) {
-    const z = sp.getZ(i);
+    const x = sp.getX(i), z = sp.getZ(i);
     let wet = 1 - Math.max(0, Math.min(1, (z + 12) / 10));         // мокро до z ≈ -12, к -2 высыхает
     wet *= Math.max(0, Math.min(1, (z + 55) / 25));                // глубже под водой дно снова светлеет
-    sandCols[i * 3] = 1 - wet * 0.30;
-    sandCols[i * 3 + 1] = 1 - wet * 0.32;
-    sandCols[i * 3 + 2] = 1 - wet * 0.38;
+    const m = 0.95 + 0.085 * Math.sin(x * 0.045 + 2.0 * Math.sin(z * 0.07)) * Math.sin(z * 0.11 + x * 0.021);
+    sandCols[i * 3] = (1 - wet * 0.30) * m;
+    sandCols[i * 3 + 1] = (1 - wet * 0.32) * m;
+    sandCols[i * 3 + 2] = (1 - wet * 0.38) * m * 0.99;
   }
   sandGeo.setAttribute('color', new THREE.Float32BufferAttribute(sandCols, 3));
   sandGeo.computeVertexNormals();
   const sand = new THREE.Mesh(sandGeo, sandMat);
   sand.receiveShadow = true;
   scene.add(sand);
+
+  // ---------- следы на песке ----------
+  // Пул «отпечатков» (InstancedMesh): маленькие полупрозрачные карточки-следы с текстурой стопы.
+  // Остаются там, где игрок прошёл по сухому песку (высота = terrainHeight + duneH), старые
+  // вытесняются по кругу, когда пул заполнен.
+  function footTexture() {
+    const W = 64, H = 96;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    if ('filter' in g) g.filter = 'blur(0.9px)';
+    // светлый валик выдавленного песка по краю
+    g.fillStyle = 'rgba(255, 246, 222, 0.2)';
+    g.beginPath(); g.ellipse(32, 28, 16.5, 20.5, 0, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.ellipse(32, 72, 13.5, 15.5, 0, 0, Math.PI * 2); g.fill();
+    // сам след: носок шире, пятка уже, середина сужена (арка стопы)
+    function blob(cx, cy, rx, ry, a) {
+      g.fillStyle = 'rgba(66, 47, 27, ' + a + ')';
+      g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); g.fill();
+    }
+    blob(32, 28, 13.5, 17, 0.74);
+    blob(33, 52, 7.5, 14, 0.46);
+    blob(32, 74, 10.5, 12, 0.70);
+    const t = new THREE.CanvasTexture(cv);
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  const FOOT_N = 800;
+  const footGeo = new THREE.PlaneGeometry(0.30, 0.42);
+  footGeo.rotateX(-Math.PI / 2);
+  const footMat = new THREE.MeshBasicMaterial({
+    map: footTexture(), transparent: true, opacity: 0.95, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
+  });
+  const feet = new THREE.InstancedMesh(footGeo, footMat, FOOT_N);
+  feet.frustumCulled = false;
+  feet.renderOrder = 1;
+  const footM4 = new THREE.Matrix4(), footQ = new THREE.Quaternion(), footP = new THREE.Vector3(), footS = new THREE.Vector3();
+  const footAxisY = new THREE.Vector3(0, 1, 0);
+  const footHide = new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001);
+  for (let i = 0; i < FOOT_N; i++) feet.setMatrixAt(i, footHide);
+  feet.instanceMatrix.needsUpdate = true;
+  scene.add(feet);
+  let footNext = 0;
+  function placeFootprint(x, z, rotY, side, fwd) {
+    const fx = x - Math.cos(rotY) * 0.125 * side + Math.sin(rotY) * fwd;
+    const fz = z + Math.sin(rotY) * 0.125 * side + Math.cos(rotY) * fwd;
+    const gy = terrainHeight(fz) + duneH(fx, fz) + 0.015;
+    const sc = 0.9 + Math.random() * 0.2;
+    footP.set(fx, gy, fz);
+    footQ.setFromAxisAngle(footAxisY, rotY + Math.PI + side * 0.12 + (Math.random() - 0.5) * 0.10);
+    footS.set(sc, 1, sc);
+    footM4.compose(footP, footQ, footS);
+    feet.setMatrixAt(footNext, footM4);
+    footNext = (footNext + 1) % FOOT_N;
+    feet.instanceMatrix.needsUpdate = true;
+  }
 
   // дно моря вдали
   const seaFloorGeo = new THREE.PlaneGeometry(4000, 2000);
@@ -225,7 +625,11 @@
     uSky: { value: new THREE.Vector3(0.663, 0.812, 0.910) },       // sRGB цвет неба (SKY)
     uFogColor: { value: new THREE.Vector3(0.663, 0.812, 0.910) },
     uFogNear: { value: 60 },
-    uFogFar: { value: 230 }
+    uFogFar: { value: 230 },
+    // волны и брызги от игрока: позиция xz, сила ряби и до 4 колец-всплесков (x, z, возраст, сила)
+    uPlayer: { value: new THREE.Vector2() },
+    uRipAmp: { value: 0 },
+    uRings: { value: [new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4(), new THREE.Vector4()] }
   };
 
   const waterMat = new THREE.ShaderMaterial({
@@ -244,6 +648,9 @@
     fragmentShader: `
       uniform float uTime, uWaterY, uFogNear, uFogFar;
       uniform vec3 uSunDir, uCam, uSky, uFogColor;
+      uniform vec2 uPlayer;
+      uniform float uRipAmp;
+      uniform vec4 uRings[4];
       varying vec3 vWorld;
 
       // та же форма дна, что terrainHeight() в игре
@@ -276,7 +683,7 @@
       const vec4 W5 = vec4(-0.60, 0.80, 4.830, 0.008);
       const vec4 W6 = vec4(0.80, 0.60, 6.300, 0.006);
       const vec4 W7 = vec4(-0.50, 0.86, 9.400, 0.004);
-      const vec4 W8 = vec4(0.94, -0.34, 12.700, 0.003);
+      const vec4 W8 = vec4(0.94, -0.34, 12.700, 0.0022);
       vec3 waves(vec2 p, float t) {
         float h = 0.0;
         vec2 g = vec2(0.0);
@@ -296,10 +703,54 @@
         vec2 p = vWorld.xz;
         float t = uTime;
         float baseDepth = uWaterY - terrainH(p.y);          // глубина без волн
-        float damp = smoothstep(-0.22, 0.55, baseDepth);    // у самой кромки волны мельче
-        vec3 wv = waves(p, t) * damp;
-        float dl = baseDepth + wv.x;                        // глубина под этой волной
-        if (dl < 0.0) discard;
+
+        // Прибой у берега: вода медленно накатывает и отступает, а кромка неровная —
+        // языки прибоя и мелкие завитки бегут вдоль берега (никаких прямых линий и углов).
+        float swash = 0.010 * sin(t * 0.50 + p.x * 0.045)
+                    + 0.004 * sin(t * 0.74 - p.x * 0.115 + 1.3)
+                    + 0.004 * sin(p.x * 0.170 - t * 0.30 + 2.1);
+        float lang1 = vnoise(vec2(p.x * 0.33 + t * 0.06, 3.1));
+        float lang2 = vnoise(vec2(p.x * 0.85 - t * 0.12, 8.4));
+        float dl0 = baseDepth + swash + (lang1 - 0.5) * 0.018 + (lang2 - 0.5) * 0.006;
+        if (dl0 <= 0.0) discard;
+
+        // поле волн слегка «гуляет» — гребни изгибаются, прямых полос нет
+        vec2 wq = p * 0.045;
+        float wa = vnoise(wq + vec2(t * 0.03, 11.3));
+        float wb = vnoise(wq.yx + vec2(7.7, -t * 0.025) + wa * 0.7);
+        vec2 wp = p + (vec2(wa, wb) - 0.5) * 5.0;
+        vec3 wvAll = waves(wp, t);
+        float dampH = smoothstep(0.05, 0.85, baseDepth);                  // высота волн у кромки затухает
+        float dampN = mix(0.35, 1.0, smoothstep(0.02, 0.60, baseDepth)); // рябь на поверхности остаётся и у берега
+        vec3 wv = vec3(wvAll.x * dampH, wvAll.yz * dampN);
+
+        // волны вокруг игрока: рябь от стояния/ходьбы в воде + расходящиеся кольца от всплесков
+        vec2 pd = p - uPlayer;
+        float pr = length(pd) + 1e-4;
+        float penv = uRipAmp * exp(-pr * 0.5) * smoothstep(0.0, 0.35, pr);
+        float pph = pr * 6.5 - t * 5.0;
+        float ripH = sin(pph) * penv * 0.028;
+        vec2 ripG = (pd / pr) * ((6.5 * cos(pph) - 0.5 * sin(pph)) * penv * 0.028);
+        float ripFoam = (1.0 - smoothstep(0.12, 0.60, pr)) * 0.8 * uRipAmp
+                      + max(sin(pph), 0.0) * penv * 1.6;
+        for (int i = 0; i < 4; i++) {
+          vec4 rg = uRings[i];
+          if (rg.w > 0.0001) {
+            vec2 cd = p - rg.xy;
+            float cr = length(cd) + 1e-4;
+            float rx = cr - rg.z * 2.2;                 // фронт кольца уходит от всплеска ~2.2 м/с
+            float gw = exp(-rx * rx / 0.20);            // ширина кольца ~0.5 м
+            float ra = rg.w * exp(-rg.z * 0.85) * gw;   // со временем затухает
+            float rs = sin(rx * 8.0 + 1.0);
+            ripH += ra * rs;
+            ripG += (cd / cr) * (ra * 8.0 * cos(rx * 8.0 + 1.0));
+            ripFoam += max(rs, 0.0) * ra * 9.0;
+          }
+        }
+        wv.x += ripH;
+        wv.yz += ripG;
+
+        float dl = dl0 + wv.x * 0.6;                                      // глубина под этой волной
 
         vec3 V = normalize(uCam - vWorld);
         vec3 col;
@@ -315,40 +766,46 @@
           vec3 cDeep = vec3(0.07, 0.30, 0.47);
           col = mix(cShallow, cMid, smoothstep(0.10, 1.10, dl));
           col = mix(col, cDeep, smoothstep(1.10, 2.30, dl));
-          alpha = mix(0.10, 0.86, smoothstep(0.0, 2.2, dl));
+          alpha = mix(0.13, 0.86, smoothstep(0.0, 2.2, dl));
 
           // пологие волны чуть светлее со стороны солнца — рябь читается даже без бликов
           vec3 L = normalize(uSunDir + vec3(0.0, 0.55, 0.0));
           float lit = clamp(dot(n, L), 0.0, 1.0);
-          col *= 0.80 + 0.38 * lit;
+          col *= 0.78 + 0.42 * lit;
 
           // гребни волн светлее и плотнее, ложбины — темнее и прозрачнее
           float hN = wv.x / 0.14;
-          col *= 1.0 + 0.22 * hN;
-          alpha = clamp(alpha * (1.0 + 0.50 * hN), 0.0, 1.0);
+          col *= 1.0 + 0.12 * hN;
+          alpha = clamp(alpha * (1.0 + 0.40 * hN), 0.0, 1.0);
 
-          // небо отражается на пологих лучах зрения
-          col = mix(col, uSky, fres * 0.55);
-          alpha = max(alpha, fres * 0.75);
+          // небо отражается на пологих лучах зрения (у горизонта — светлее, как дымка)
+          vec3 R = reflect(-V, n);
+          vec3 skyR = mix(vec3(0.76, 0.87, 0.95), uSky, pow(clamp(R.y, 0.0, 1.0), 0.55));
+          col = mix(col, skyR, fres * 0.62);
+          alpha = max(alpha, fres * 0.78);
 
           // солнечная дорожка и искры на волнах
-          vec3 R = reflect(-V, n);
           float sd = max(dot(R, uSunDir), 0.0);
-          float spark = 0.25 + 0.75 * vnoise(p * 3.1 + vec2(t * 0.8, -t * 0.55));
-          float glint = pow(sd, 220.0) * 1.8 * spark;
+          float spark = 0.30 + 0.70 * vnoise(p * 2.4 + vec2(t * 0.22, -t * 0.16));
+          float glint = pow(sd, 180.0) * 1.7 * spark;
           float sheen = pow(sd, 20.0) * 0.055;
           col += vec3(1.0, 0.96, 0.84) * (glint + sheen);
           alpha = clamp(alpha + glint * 0.7 + sheen * 0.5, 0.0, 1.0);
 
-          // прибой: кружево пены у кромки и пена на гребнях волн у берега
-          float n1 = vnoise(vec2(p.x * 0.8 + t * 0.20, p.y * 1.6 - t * 0.35));
-          float n2 = vnoise(vec2(p.x * 2.3 - t * 0.30, p.y * 4.1 + t * 0.45));
-          float lace = smoothstep(0.22, 0.82, n1 * 0.55 + n2 * 0.45);
-          float edgeFoam = (1.0 - smoothstep(0.004, 0.030, dl)) * (0.30 + 0.70 * lace);
-          float crestFoam = smoothstep(0.055, 0.100, wv.x) * (1.0 - smoothstep(0.10, 0.50, dl)) * (0.25 + 0.75 * lace) * 0.8;
-          float foam = clamp(edgeFoam + crestFoam, 0.0, 1.0);
+          // прибой: кружево пены у кромки и рваная полоса от набегающей волны
+          float n1 = vnoise(vec2(p.x * 1.1 + t * 0.10, p.y * 2.0 - t * 0.16));
+          float n2 = vnoise(vec2(p.x * 3.3 - t * 0.14, p.y * 5.6 + t * 0.20));
+          float n3 = vnoise(vec2(p.x * 8.0 + t * 0.22, p.y * 11.0 - t * 0.25));
+          float lace = smoothstep(0.38, 0.72, n1 * 0.45 + n2 * 0.35 + n3 * 0.20);
+          float edgeFoam = (1.0 - smoothstep(0.002, 0.024, dl0)) * (0.15 + 0.85 * lace);
+          float bandC = 0.058 + 0.016 * sin(t * 0.50 + p.x * 0.045 + 0.7) + (lang1 - 0.5) * 0.020;
+          float band = 1.0 - smoothstep(0.0, 0.016, abs(dl0 - bandC));
+          float bandFoam = band * smoothstep(0.35, 0.68, lace) * 0.72;
+          float foam = clamp(edgeFoam + bandFoam, 0.0, 1.0);
+          foam = clamp(foam + ripFoam * mix(0.35, 1.0, lace), 0.0, 1.0);
           col = mix(col, vec3(0.97, 0.99, 1.0), foam);
           alpha = max(alpha, foam);
+          alpha *= smoothstep(0.0, 0.008, dl0);           // мягкая кромка воды
         } else {
           // вид из-под воды: поверхность светлая и почти не просвечивает
           vec3 nU = normalize(vec3(wv.y, -1.0, wv.z));
@@ -365,10 +822,16 @@
       }
     `
   });
+  // Плоскость воды приподнята над номинальным уровнем на WATER_LIFT: иначе в зоне прибоя песок
+  // оказывается выше плоскости и depth-буфер режет воду ровной прямой линией. Высоту прибоя
+  // (swash) считает шейдер от номинального uWaterY = WATER_Y, а плоскость обязана быть выше песка
+  // там, где dl0 > 0 (макс. подъём прибоя ~0.03 м).
+  const WATER_LIFT = 0.06;
   const water = new THREE.Mesh(new THREE.PlaneGeometry(4000, 2300), waterMat);
   water.rotation.x = -Math.PI / 2;
-  water.position.set(0, WATER_Y, 30 - 1150);
+  water.position.set(0, WATER_Y + WATER_LIFT, 30 - 1150);
   scene.add(water);
+  waterUniforms.uWaterY.value = WATER_Y;
 
   // ---------- подводная дымка ----------
   // когда камера уходит под воду, небо и туман сцены синеют, а дальний план тонет в глубине
@@ -666,12 +1129,22 @@
 
   // ---------- ввод ----------
   const keys = Object.create(null);
+  // код клавиши: обычно e.code; если браузер/раскладка его не дал — берём e.key
+  function eventCode(e) {
+    if (e.code) return e.code;
+    if (e.key === ' ') return 'Space';
+    return e.key || '';
+  }
   addEventListener('keydown', function (e) {
-    keys[e.code] = true;
-    if (e.code === 'Escape') releaseMouse();
-    if (e.code === 'Space' || e.code.indexOf('Arrow') === 0) e.preventDefault();
+    const c = eventCode(e);
+    keys[c] = true;
+    if (c === 'Space') jumpBuf = 0.14;          // прыжок: сработает и на бегу, и чуть раньше приземления
+    if (c === 'Escape') releaseMouse();
+    if (c === 'KeyM') toggleSound();
+    if (c === 'Space' || c.indexOf('Arrow') === 0) e.preventDefault();
+    startAudio();
   });
-  addEventListener('keyup', function (e) { keys[e.code] = false; });
+  addEventListener('keyup', function (e) { keys[eventCode(e)] = false; });
   addEventListener('blur', function () {
     for (const k in keys) keys[k] = false;
     releaseMouse();
@@ -684,6 +1157,7 @@
   let dragging = false, lastX = 0, lastY = 0;
 
   const cv = renderer.domElement;
+  cv.addEventListener('pointerdown', startAudio);
 
   // отпустить мышь: работает и когда браузер сам обрабатывает Esc
   function releaseMouse() {
@@ -705,6 +1179,7 @@
 
   // клик — захват мыши: дальше она вращает камеру без нажатых кнопок, Esc — отпустить
   cv.addEventListener('click', function () {
+    startAudio();
     if (locked || !cv.requestPointerLock) return;
     try {
       const r = cv.requestPointerLock();
@@ -757,11 +1232,16 @@
   });
 
   // ---------- физика / анимация ----------
-  const WALK = 3.0, RUN = 6.2, GRAVITY = 18, JUMP = 5.2;
+  const WALK = 3.0, RUN = 6.2, TURN = 2.5, GRAVITY = 18, JUMP = 5.2;
+  const SWIM_FLOAT = 1.15, SWIM_WALK = 2.1, SWIM_RUN = 3.4;   // плавание: вода по грудь, скорости
 
   const vel = new THREE.Vector2(0, 0);
   let vy = 0, onGround = true, walkPhase = 0, idleTime = 0, tSec = 0;
   let uw = 0, uwShown = -1;      // 0 — камера над водой, 1 — под водой (плавно)
+  let wetMix = 0, wasWet = false, stepRipT = 0;   // ноги под водой (плавно) и таймер шагов по воде
+  let swimming = false, swimMix = 0, wasSwim = false;   // плавание: флаг, плавный переход для анимации, прошлый кадр
+  let jumpBuf = 0;                               // буфер прыжка (с): нажал перед приземлением — прыгнет
+  let stepDist = 0, stepSide = 1;                // накопленная дистанция шага для следов на песке
   player.rotation.y = Math.PI;   // стартом лицом к морю
 
   const camPos = new THREE.Vector3();
@@ -778,6 +1258,223 @@
   }
   showHint(9000);
 
+  // ---------- звук: шум моря и лёгкий ветер (синтез Web Audio, без файлов) ----------
+  // Звук создаётся при первом действии игрока (клик или клавиша — так требует браузер) и дальше живёт сам:
+  // прибой — две полосы шума, медленно набегающие в такт волнам у берега; ветер — тихий «дышащий» шум.
+  const sound = { ctx: null, on: true, master: null, lp: null, surfBus: null, windBus: null, noise: null };
+
+  function initAudio() {
+    if (sound.ctx) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    sound.ctx = ctx;
+
+    // общий буфер шума (стерео, 3 с) — основа и для прибоя, и для ветра
+    const len = Math.floor(ctx.sampleRate * 3);
+    const buf = ctx.createBuffer(2, len, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+    }
+    sound.noise = buf;
+    function noise(rate, offset) {
+      const s = ctx.createBufferSource();
+      s.buffer = buf;
+      s.loop = true;
+      s.playbackRate.value = rate;
+      s.start(0, offset);
+      return s;
+    }
+    // медленная синусоида-модулятор: качает громкость или частоту фильтра
+    function lfo(freq, depth, param, base) {
+      const o = ctx.createOscillator();
+      o.type = 'sine';
+      o.frequency.value = freq;
+      const g = ctx.createGain();
+      g.gain.value = depth;
+      o.connect(g);
+      g.connect(param);
+      o.start();
+      if (base !== undefined) param.value = base;
+    }
+
+    // мастер: плавный запуск → приглушающий фильтр (для вида под водой) → динамики
+    sound.master = ctx.createGain();
+    sound.master.gain.value = 0;
+    sound.lp = ctx.createBiquadFilter();
+    sound.lp.type = 'lowpass';
+    sound.lp.frequency.value = 18000;
+    sound.master.connect(sound.lp);
+    sound.lp.connect(ctx.destination);
+
+    // прибой: гул низких волн + шипящая пена; «дышат» с периодами ~12.6 с и ~8.5 с — как набегание волн
+    sound.surfBus = ctx.createGain();
+    sound.surfBus.gain.value = 0.7;
+    sound.surfBus.connect(sound.master);
+
+    const surfG = ctx.createGain();
+    const surfF = ctx.createBiquadFilter();
+    surfF.type = 'lowpass'; surfF.frequency.value = 280; surfF.Q.value = 0.4;
+    noise(0.42, 0.0).connect(surfF); surfF.connect(surfG); surfG.connect(sound.surfBus);
+    lfo(0.0796, 0.36, surfG.gain, 0.60);
+    lfo(0.1178, 0.16, surfG.gain);
+
+    const foamG = ctx.createGain();
+    const foamF = ctx.createBiquadFilter();
+    foamF.type = 'bandpass'; foamF.frequency.value = 1500; foamF.Q.value = 0.55;
+    noise(0.6, 1.1).connect(foamF); foamF.connect(foamG); foamG.connect(sound.surfBus);
+    lfo(0.0796, 0.10, foamG.gain, 0.14);
+    lfo(0.1178, 0.06, foamG.gain);
+    lfo(0.0796, 420, foamF.frequency);
+
+    // лёгкий ветер: тихая узкая полоса шума, медленно гуляет по громкости и тону
+    sound.windBus = ctx.createGain();
+    sound.windBus.gain.value = 1;
+    sound.windBus.connect(sound.master);
+    const windG = ctx.createGain();
+    const windF = ctx.createBiquadFilter();
+    windF.type = 'bandpass'; windF.frequency.value = 520; windF.Q.value = 0.9;
+    noise(0.33, 2.0).connect(windF); windF.connect(windG); windG.connect(sound.windBus);
+    lfo(0.061, 0.07, windG.gain, 0.14);
+    lfo(0.047, 170, windF.frequency);
+
+    sound.master.gain.setTargetAtTime(sound.on ? 0.55 : 0, ctx.currentTime, 1.0);
+  }
+
+  function startAudio() {
+    if (!sound.ctx) initAudio();
+    if (sound.ctx && sound.ctx.state === 'suspended') sound.ctx.resume();
+  }
+
+  const sndBtn = document.getElementById('snd');
+  function syncSoundBtn() {
+    sndBtn.classList.toggle('off', !sound.on);
+    sndBtn.title = sound.on ? 'Звук: вкл (M)' : 'Звук: выкл (M)';
+    sndBtn.setAttribute('aria-pressed', sound.on ? 'true' : 'false');
+  }
+  sndBtn.addEventListener('click', function () {
+    startAudio();
+    toggleSound();
+  });
+
+  function toggleSound() {
+    sound.on = !sound.on;
+    if (sound.ctx) sound.master.gain.setTargetAtTime(sound.on ? 0.55 : 0, sound.ctx.currentTime, 0.12);
+    syncSoundBtn();
+    showHint(2500);
+  }
+
+  // короткий всплеск: шумовой «пшш» через полосовой фильтр (вход в воду, шаги по воде, падение)
+  function splashSound(strength) {
+    const ctx = sound.ctx;
+    if (!ctx || !sound.on || !sound.noise) return;
+    const t0 = ctx.currentTime;
+    const src = ctx.createBufferSource();
+    src.buffer = sound.noise;
+    src.loop = true;
+    src.playbackRate.value = 0.85 + Math.random() * 0.35;
+    const f = ctx.createBiquadFilter();
+    f.type = 'bandpass';
+    f.Q.value = 0.7;
+    f.frequency.setValueAtTime(1300 + strength * 1100, t0);
+    f.frequency.exponentialRampToValueAtTime(520, t0 + 0.22 + strength * 0.12);
+    const g = ctx.createGain();
+    const vol = Math.max(0.02, Math.min(0.34, 0.05 + strength * 0.22));
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.exponentialRampToValueAtTime(vol, t0 + 0.014);
+    g.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.20 + strength * 0.22);
+    src.connect(f); f.connect(g); g.connect(sound.master);
+    src.start(t0, Math.random() * 2);
+    src.stop(t0 + 0.65);
+    src.onended = function () { try { src.disconnect(); f.disconnect(); g.disconnect(); } catch (err) {} };
+  }
+
+  // ---------- брызги и кольца на воде ----------
+  // Брызги — облако точек (THREE.Points) с каплей-текстурой на canvas: фонтанчик вылетает
+  // при входе в воду, при шагах по мелководью и при падении в воду, потом капли падают обратно.
+  const SPLASH_MAX = 160;
+  const splashPos = new Float32Array(SPLASH_MAX * 3);
+  const splashVel = new Float32Array(SPLASH_MAX * 3);
+  const splashLife = new Float32Array(SPLASH_MAX);
+  for (let i = 0; i < SPLASH_MAX; i++) splashPos[i * 3 + 1] = -9999;
+  let splashNext = 0;
+
+  const splashGeo = new THREE.BufferGeometry();
+  splashGeo.setAttribute('position', new THREE.BufferAttribute(splashPos, 3));
+  const dropTex = (function () {
+    const c = document.createElement('canvas');
+    c.width = c.height = 32;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(16, 16, 1, 16, 16, 16);
+    gr.addColorStop(0, 'rgba(255,255,255,1)');
+    gr.addColorStop(0.5, 'rgba(238,250,255,0.85)');
+    gr.addColorStop(1, 'rgba(230,248,255,0)');
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 32, 32);
+    const t = new THREE.CanvasTexture(c);
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  })();
+  const splashMat = new THREE.PointsMaterial({
+    size: 0.115, map: dropTex, transparent: true, opacity: 0.92,
+    depthWrite: false, sizeAttenuation: true, alphaTest: 0.02
+  });
+  const splashPts = new THREE.Points(splashGeo, splashMat);
+  splashPts.frustumCulled = false;
+  splashPts.renderOrder = 4;
+  scene.add(splashPts);
+
+  function spawnSplash(x, y, z, count, power) {
+    for (let i = 0; i < count; i++) {
+      const j = splashNext;
+      splashNext = (splashNext + 1) % SPLASH_MAX;
+      const a = Math.random() * Math.PI * 2;
+      const out = (0.35 + Math.random() * 0.95) * power;     // разлёт в стороны
+      const up = (0.9 + Math.random() * 1.9) * power;        // вверх
+      splashPos[j * 3] = x + Math.cos(a) * 0.12;
+      splashPos[j * 3 + 1] = y + 0.03;
+      splashPos[j * 3 + 2] = z + Math.sin(a) * 0.12;
+      splashVel[j * 3] = Math.cos(a) * out;
+      splashVel[j * 3 + 1] = up;
+      splashVel[j * 3 + 2] = Math.sin(a) * out;
+      splashLife[j] = 0.45 + Math.random() * 0.45 + power * 0.12;
+    }
+  }
+
+  function updateSplashes(dt) {
+    let alive = false;
+    for (let i = 0; i < SPLASH_MAX; i++) {
+      if (splashLife[i] <= 0) continue;
+      splashLife[i] -= dt;
+      const p = i * 3;
+      splashVel[p + 1] -= 11.5 * dt;                          // гравитация
+      splashPos[p] += splashVel[p] * dt;
+      splashPos[p + 1] += splashVel[p + 1] * dt;
+      splashPos[p + 2] += splashVel[p + 2] * dt;
+      if (splashLife[i] <= 0 || splashPos[p + 1] < WATER_Y - 0.04) {
+        splashLife[i] = 0;
+        splashPos[p + 1] = -9999;                             // спрятать под землю
+      }
+      alive = true;
+    }
+    if (alive) splashGeo.attributes.position.needsUpdate = true;
+  }
+
+  // кольца на воде: до 4 одновременно (x, z, возраст, сила) — уходят кругами от всплеска
+  const rings = [];
+  for (let i = 0; i < 4; i++) rings.push({ x: 0, z: 0, age: 0, amp: 0 });
+  function spawnRing(x, z, amp) {
+    let slot = rings[0];
+    for (let i = 0; i < rings.length; i++) {
+      const r = rings[i];
+      if (r.amp <= 0) { slot = r; break; }
+      if (r.age > slot.age) slot = r;
+    }
+    slot.x = x; slot.z = z; slot.age = 0; slot.amp = amp;
+  }
+
   const clock = new THREE.Clock();
 
   function frame() {
@@ -785,9 +1482,7 @@
     const dt = Math.min(clock.getDelta(), 0.05);
     tSec += dt;
 
-    // море: лёгкое дыхание уровня; волны, блики и прибой считает шейдер
-    water.position.y = WATER_Y + Math.sin(tSec * 0.55) * 0.012;
-    waterUniforms.uWaterY.value = water.position.y;
+    // море: волны, блики и прибой считает шейдер (уровень воды задаёт uWaterY = WATER_Y)
     waterUniforms.uTime.value = tSec;
 
     // небо: солнце и горы едут за игроком (всегда вдали), облака плывут по ветру и заворачиваются вокруг
@@ -799,52 +1494,58 @@
       c.position.set(player.position.x + rx, u.y, player.position.z + rz);
     }
 
-    // направление ввода относительно камеры
-    let ix = 0, iz = 0;
-    if (keys.KeyW || keys.ArrowUp) iz -= 1;
-    if (keys.KeyS || keys.ArrowDown) iz += 1;
-    if (keys.KeyA || keys.ArrowLeft) ix -= 1;
-    if (keys.KeyD || keys.ArrowRight) ix += 1;
-    const hasInput = (ix !== 0 || iz !== 0);
-    if (hasInput) { const l = Math.hypot(ix, iz); ix /= l; iz /= l; }
-
-    const fwdX = -Math.sin(camYaw), fwdZ = -Math.cos(camYaw);
-    const rgtX = Math.cos(camYaw), rgtZ = -Math.sin(camYaw);
-    const w = -iz;
-    const dirX = rgtX * ix + fwdX * w;
-    const dirZ = rgtZ * ix + fwdZ * w;
+    // управление «как у персонажа»: W/S — вперёд/назад по направлению персонажа,
+    // A/D — поворот; мышка вращает только камеру и направление персонажа не меняет
+    const fwdIn = (keys.KeyW || keys.ArrowUp ? 1 : 0) - (keys.KeyS || keys.ArrowDown ? 1 : 0);
+    const turnIn = (keys.KeyD || keys.ArrowRight ? 1 : 0) - (keys.KeyA || keys.ArrowLeft ? 1 : 0);
+    if (turnIn !== 0) player.rotation.y -= turnIn * TURN * dt;
 
     // где мы: на суше, в воде по колено или с головой под водой (идём по дну)
     const hTerr = terrainHeight(player.position.z);
     const depth = WATER_Y - hTerr;                       // глубина воды над дном
     const running = keys.ShiftLeft || keys.ShiftRight;
+    const swimNow = depth > SWIM_FLOAT;                   // глубже 1.45 м — не идём по дну, а плаваем
+    swimming = swimNow;
     const wade = Math.max(0, Math.min(1, depth / 1.6));
-    const speed = (running ? RUN : WALK) * (1 - 0.45 * wade);
+    const speed = swimNow
+      ? (running ? SWIM_RUN : SWIM_WALK)
+      : (running ? RUN : WALK) * (1 - 0.45 * wade) * (fwdIn < 0 ? 0.62 : 1);
+    const dirX = Math.sin(player.rotation.y) * fwdIn;
+    const dirZ = Math.cos(player.rotation.y) * fwdIn;
     const k = 1 - Math.exp(-12 * dt);
     vel.x += (dirX * speed - vel.x) * k;
     vel.y += (dirZ * speed - vel.y) * k;
-    if (!hasInput && vel.lengthSq() < 0.0004) vel.set(0, 0);
+    if (fwdIn === 0 && vel.lengthSq() < 0.0004) vel.set(0, 0);
 
     player.position.x += vel.x * dt;
     player.position.z += vel.y * dt;
 
-    // разворот в сторону движения
-    if (hasInput) {
-      const target = Math.atan2(dirX, dirZ);
-      let d = target - player.rotation.y;
-      d = Math.atan2(Math.sin(d), Math.cos(d));
-      player.rotation.y += d * (1 - Math.exp(-14 * dt));
-    }
-
-    // прыжок (в глубокой воде не прыгаем)
+    // прыжок/гравитация на суше и мелководье; на глубине — плавание: Q — всплыть, E — погрузиться
     const floorY = hTerr;
-    if (onGround && keys.Space && depth < 1.2) { vy = JUMP; onGround = false; }
-    vy -= GRAVITY * dt;
-    player.position.y += vy * dt;
-    if (player.position.y <= floorY) {
-      vy = 0; onGround = true;
-      player.position.y = floorY;
+    const wasOnGround = onGround;
+    jumpBuf = Math.max(0, jumpBuf - dt);
+    if (swimNow) {
+      const floatY = WATER_Y - SWIM_FLOAT;                 // линия плавания: вода по шею
+      vy += ((floatY - player.position.y) * 3.2 - vy * 2.4) * dt;   // плавучесть тянет к поверхности
+      if (keys.KeyQ) vy += 5.5 * dt;                       // Q — всплыть
+      if (keys.KeyE) vy -= 5.5 * dt;                       // E — погрузиться
+      vy = Math.max(-2.4, Math.min(2.0, vy));
+      player.position.y += vy * dt;
+      const maxY = floatY + 0.25, minY = floorY + 0.05;
+      if (player.position.y > maxY) { player.position.y = maxY; if (vy > 0) vy = 0; }
+      if (player.position.y < minY) { player.position.y = minY; if (vy < 0) vy = 0; }
+      onGround = false;
+      jumpBuf = 0;
+    } else {
+      if (onGround && (keys.Space || jumpBuf > 0) && depth < 1.2) { vy = JUMP; onGround = false; jumpBuf = 0; }
+      vy -= GRAVITY * dt;
+      player.position.y += vy * dt;
+      if (player.position.y <= floorY) {
+        vy = 0; onGround = true;
+        player.position.y = floorY;
+      }
     }
+    const vyFall = vy;
 
     // анимация ходьбы
     const hSpeed = vel.length();
@@ -852,7 +1553,15 @@
     if (hSpeed > 0.15) walkPhase += dt * (4 + hSpeed * 1.5);
     const swing = Math.sin(walkPhase) * 0.6 * amp;
 
-    if (!onGround) {
+    if (swimNow) {
+      // плавание: руки гребут, ноги болтаются; на ходу корпус наклоняется вперёд
+      const sp = Math.min(1, hSpeed / SWIM_WALK);
+      const ph = tSec * (hSpeed > 0.3 ? 3.0 + sp * 2.4 : 1.7);
+      legL.rotation.x = Math.sin(ph) * 0.34 - 0.15;
+      legR.rotation.x = -Math.sin(ph) * 0.34 - 0.15;
+      armL.rotation.x = -0.95 + Math.sin(ph + Math.PI) * (0.3 + 0.45 * sp);
+      armR.rotation.x = -0.95 + Math.sin(ph) * (0.3 + 0.45 * sp);
+    } else if (!onGround) {
       legL.rotation.x += (0.45 - legL.rotation.x) * 0.2;
       legR.rotation.x += (-0.25 - legR.rotation.x) * 0.2;
       armL.rotation.x += (-0.9 - armL.rotation.x) * 0.2;
@@ -863,7 +1572,71 @@
       armL.rotation.x = -swing * 0.85;
       armR.rotation.x = swing * 0.85;
     }
-    body.position.y = onGround ? Math.abs(Math.sin(walkPhase)) * 0.035 * amp : 0;
+    swimMix += ((swimNow ? 1 : 0) - swimMix) * (1 - Math.exp(-6 * dt));
+    body.rotation.x = 0.42 * swimMix * (0.2 + 0.8 * Math.min(1, hSpeed / SWIM_WALK));
+    body.position.y = onGround ? Math.abs(Math.sin(walkPhase)) * 0.035 * amp
+      : (swimNow ? Math.sin(tSec * 1.7) * 0.03 : 0);
+
+    // ---------- волны и брызги у игрока ----------
+    const inWater = player.position.y < WATER_Y - 0.02;          // ноги под водой
+    wetMix += ((inWater ? 1 : 0) - wetMix) * (1 - Math.exp(-10 * dt));
+    if (inWater && !wasWet) {
+      // вошёл в воду — расходятся круги и фонтанчик брызг
+      const sp = Math.min(1, 0.5 + hSpeed * 0.09);
+      spawnRing(player.position.x, player.position.z, 0.030 + 0.025 * sp);
+      spawnSplash(player.position.x, WATER_Y, player.position.z, Math.round(16 + 14 * sp), 0.8 + 0.5 * sp);
+      splashSound(0.45 + 0.35 * sp);
+    }
+    wasWet = inWater;
+    if (swimNow && !wasSwim) {
+      // зашли на глубину — поплыли: круги и небольшой всплеск
+      spawnRing(player.position.x, player.position.z, 0.03);
+      spawnSplash(player.position.x, WATER_Y, player.position.z, 8, 0.6);
+      splashSound(0.3);
+    }
+    wasSwim = swimNow;
+    if (!wasOnGround && onGround && inWater && vyFall < -1.5) {
+      // плюхнулся в воду с прыжка — кольца побольше и брызг побольше
+      const imp = Math.min(1, -vyFall / 8);
+      spawnRing(player.position.x, player.position.z, 0.045 + 0.045 * imp);
+      spawnRing(player.position.x, player.position.z, 0.025 + 0.025 * imp);
+      spawnSplash(player.position.x, WATER_Y, player.position.z, Math.round(26 + 22 * imp), 1.0 + 0.7 * imp);
+      splashSound(0.6 + 0.5 * imp);
+    }
+    if (inWater && onGround && hSpeed > 0.5) {
+      // шаги по воде: мелкие круги у ног и одиночные капли
+      stepRipT -= dt;
+      if (stepRipT <= 0) {
+        const sp = Math.min(1, hSpeed / RUN);
+        stepRipT = Math.max(0.16, 0.44 - 0.26 * sp);
+        spawnRing(player.position.x, player.position.z, 0.014 + 0.016 * sp);
+        spawnSplash(player.position.x, WATER_Y, player.position.z, 2 + Math.round(3 * sp), 0.45 + 0.5 * sp);
+        splashSound(0.18 + 0.22 * sp);
+      }
+    } else if (swimNow && hSpeed > 0.4) {
+      // плывём — через равные промежутки расходится кольцо и пара капель
+      stepRipT -= dt;
+      if (stepRipT <= 0) {
+        stepRipT = 0.5;
+        spawnRing(player.position.x, player.position.z, 0.012);
+        spawnSplash(player.position.x, WATER_Y, player.position.z, 2, 0.5);
+        splashSound(0.12);
+      }
+    } else stepRipT = Math.min(stepRipT, 0.1);
+
+    // следы на сухом песке: отпечаток на каждый шаг, левая/правая нога по очереди
+    const onSand = onGround && !inWater && player.position.z < BEACH_Z - 0.4 && player.position.y > WATER_Y + 0.03;
+    if (onSand && hSpeed > 0.35) {
+      stepDist += hSpeed * dt;
+      const stride = running ? 0.95 : 0.64;
+      if (stepDist >= stride) {
+        stepDist = 0;
+        stepSide = -stepSide;
+        placeFootprint(player.position.x, player.position.z, player.rotation.y, stepSide, fwdIn >= 0 ? 0.14 : -0.14);
+      }
+    } else if (!onSand) {
+      stepDist = Math.min(stepDist, 0.3);
+    }
 
     // камера от третьего лица
     const cp = Math.cos(camPitch);
@@ -895,7 +1668,7 @@
     sunTarget.position.copy(player.position);
 
     // камера под водой: мир тонет в сине-зелёной дымке, небо и облака скрываются
-    const under = camera.position.y < water.position.y - 0.03;
+    const under = camera.position.y < WATER_Y - 0.03;
     uw += ((under ? 1 : 0) - uw) * (1 - Math.exp(-9 * dt));
     if (uw < 0.001) uw = 0; else if (uw > 0.999) uw = 1;
     bgCol.copy(SKY_COLOR).lerp(UW_COLOR, uw);
@@ -917,6 +1690,31 @@
     }
     waterUniforms.uCam.value.copy(camera.position);
 
+    // волны и брызги у игрока: рябь вокруг ног, бегущие кольца и капли
+    for (let i = 0; i < rings.length; i++) {
+      const r = rings[i];
+      if (r.amp > 0) {
+        r.age += dt;
+        if (r.age > 3.2) r.amp = 0;
+      }
+      waterUniforms.uRings.value[i].set(r.x, r.z, r.age, r.amp);
+    }
+    waterUniforms.uPlayer.value.set(player.position.x, player.position.z);
+    waterUniforms.uRipAmp.value = wetMix * (0.30 + 0.70 * Math.min(1, hSpeed / (swimNow ? SWIM_WALK : RUN)));
+    updateSplashes(dt);
+
+    // трава: поле привязано к миру (кустики не переставляются), верхушки качаются от ветра
+    grassWind.value = tSec;
+    syncGrass(player.position.x, player.position.z);
+
+    // звук: прибой громче при подходе к воде, под водой всё глуше; ветер под водой стихает
+    if (sound.ctx) {
+      const near = Math.max(0, Math.min(1, (30 - player.position.z) / 85));   // 0 вдали от моря … 1 у воды
+      sound.surfBus.gain.value = 0.30 + 0.85 * near;
+      sound.windBus.gain.value = 1 - 0.8 * uw;
+      sound.lp.frequency.value = 18000 - (18000 - 700) * uw;
+    }
+
     renderer.render(scene, camera);
   }
 
@@ -926,7 +1724,10 @@
   window.__game = {
     scene: scene, camera: camera, renderer: renderer, player: player,
     get pitch() { return camPitch; }, get yaw() { return camYaw; }, get dist() { return camDist; },
-    get underwater() { return uw; }, get depth() { return WATER_Y - terrainHeight(player.position.z); }
+    get underwater() { return uw; }, get depth() { return WATER_Y - terrainHeight(player.position.z); },
+    get wet() { return wetMix; }, get swimming() { return swimming; }, get swimMix() { return swimMix; },
+    feet: feet, rings: rings, spawnSplash: spawnSplash, spawnRing: spawnRing,
+    sound: sound
   };
 })();
 </script>
