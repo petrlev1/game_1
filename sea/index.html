@@ -1,0 +1,960 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Открытый мир</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #a9cfe8; }
+  canvas { display: block; touch-action: none; cursor: grab; }
+  canvas:active { cursor: grabbing; }
+  #hint, #lock {
+    position: fixed; left: 50%; transform: translateX(-50%);
+    background: rgba(0, 0, 0, .38); color: #fff;
+    font: 13px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+    letter-spacing: .2px; white-space: nowrap; pointer-events: none;
+    border-radius: 8px;
+  }
+  #hint {
+    bottom: 26px; padding: 8px 14px;
+    transition: opacity 1.5s ease;
+  }
+  #lock {
+    top: 14px; padding: 6px 12px; font-size: 12px;
+    opacity: 0; transition: opacity .2s ease;
+  }
+  #lock.on { opacity: 1; }
+  #uw {
+    position: fixed; inset: 0; pointer-events: none; opacity: 0;
+    background: radial-gradient(ellipse at 50% 35%, rgba(80,180,195,.10) 0%, rgba(8,52,82,.50) 100%);
+  }
+</style>
+</head>
+<body>
+<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · WASD — идти · Shift — бег · Пробел — прыжок · колесо — зум</div>
+<div id="lock">Мышь захвачена игрой · Esc или правая кнопка — освободить</div>
+<div id="uw"></div>
+<script src="three.min.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  const SKY = 0xa9cfe8;
+
+  // ---------- сцена ----------
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(SKY);
+  scene.fog = new THREE.Fog(SKY, 60, 230);
+
+  const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.1, 800);
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 2));
+  renderer.setSize(innerWidth, innerHeight);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  if ('outputColorSpace' in renderer) renderer.outputColorSpace = THREE.SRGBColorSpace;
+  else renderer.outputEncoding = THREE.sRGBEncoding;
+  document.body.appendChild(renderer.domElement);
+
+  // ---------- свет ----------
+  scene.add(new THREE.HemisphereLight(0xe8f4ff, 0x3b7528, 0.6));
+
+  // солнце — невысоко над морем, чуть правее: его видно с берега, а тени ложатся длинными полосами
+  const sunDir = new THREE.Vector3(0.416, 0.216, -0.883).normalize();
+
+  const sun = new THREE.DirectionalLight(0xfff3e0, 1.25);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  const sc = sun.shadow.camera;
+  sc.left = -14; sc.right = 14; sc.top = 14; sc.bottom = -14; sc.near = 1; sc.far = 120;
+  sun.shadow.bias = -0.0005;
+  const sunTarget = new THREE.Object3D();
+  scene.add(sun, sunTarget);
+  sun.target = sunTarget;
+
+  // ---------- трава ----------
+  function grassTexture() {
+    const S = 512;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+
+    function paint(dx, dy) {
+      g.save();
+      g.translate(dx, dy);
+
+      g.fillStyle = '#3f8a2e';
+      g.fillRect(0, 0, S, S);
+
+      // крупные пятна оттенка
+      for (let i = 0; i < 160; i++) {
+        const x = Math.random() * S, y = Math.random() * S, r = 14 + Math.random() * 46;
+        g.fillStyle = 'hsla(' + (98 + Math.random() * 26) + ',' + (34 + Math.random() * 22) + '%,' +
+                      (22 + Math.random() * 15) + '%,0.10)';
+        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+      }
+
+      // травинки
+      for (let i = 0; i < 8000; i++) {
+        const x = Math.random() * S, y = Math.random() * S;
+        const h = 2 + Math.random() * 6;
+        const lean = (Math.random() - 0.5) * 3;
+        g.strokeStyle = 'hsla(' + (90 + Math.random() * 30) + ',' + (38 + Math.random() * 30) + '%,' +
+                        (23 + Math.random() * 24) + '%,' + (0.25 + Math.random() * 0.55) + ')';
+        g.lineWidth = 1 + Math.random() * 0.9;
+        g.beginPath();
+        g.moveTo(x, y);
+        g.quadraticCurveTo(x + lean * 0.5, y - h * 0.6, x + lean, y - h);
+        g.stroke();
+      }
+      g.restore();
+    }
+
+    // рисуем с переносом по краям — текстура тайлится без швов
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) paint(dx * S, dy * S);
+
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.repeat.set(700, 700);
+    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  // ---------- рельеф: трава, пляж, море ----------
+  const WATER_Y = -0.35, BEACH_Z = 30;
+  // высота земли в зависимости от z: трава (0) → песок с уклоном → дно моря
+  function terrainHeight(z) {
+    if (z >= BEACH_Z) return 0;
+    if (z >= -30) return (z - BEACH_Z) * 0.0075;
+    if (z >= -90) return -0.45 - ((-30 - z) / 60) * 2.55;
+    return -3.0;
+  }
+
+  // трава — от линии пляжа вглубь суши
+  const grassTex = grassTexture();
+  grassTex.repeat.set(700, 700 * 1970 / 4000);
+  const ground = new THREE.Mesh(
+    new THREE.PlaneGeometry(4000, 1970),
+    new THREE.MeshStandardMaterial({ map: grassTex, roughness: 1, metalness: 0 })
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.position.z = BEACH_Z + 985;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  function sandTexture() {
+    const S = 512;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    function paint(dx, dy) {
+      g.save(); g.translate(dx, dy);
+      g.fillStyle = '#e3cf9e';
+      g.fillRect(0, 0, S, S);
+      for (let i = 0; i < 120; i++) {
+        const x = Math.random() * S, y = Math.random() * S, r = 20 + Math.random() * 60;
+        g.fillStyle = 'hsla(' + (38 + Math.random() * 14) + ',' + (40 + Math.random() * 20) + '%,' +
+                      (62 + Math.random() * 24) + '%,0.08)';
+        g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+      }
+      for (let i = 0; i < 9000; i++) {
+        const x = Math.random() * S, y = Math.random() * S;
+        g.fillStyle = 'hsla(' + (36 + Math.random() * 18) + ',' + (30 + Math.random() * 30) + '%,' +
+                      (45 + Math.random() * 45) + '%,' + (0.12 + Math.random() * 0.3) + ')';
+        g.fillRect(x, y, 1 + Math.random() * 1.4, 1 + Math.random() * 1.4);
+      }
+      g.restore();
+    }
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) paint(dx * S, dy * S);
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = renderer.capabilities.getMaxAnisotropy();
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  const sandTex = sandTexture();
+  sandTex.repeat.set(500, 20);
+  const sandMat = new THREE.MeshStandardMaterial({ map: sandTex, roughness: 1, metalness: 0, vertexColors: true });
+
+  // полоса пляжа с уклоном к воде
+  const sandGeo = new THREE.PlaneGeometry(4000, 160, 1, 80);
+  sandGeo.rotateX(-Math.PI / 2);
+  sandGeo.translate(0, 0, -50);          // z от 30 (стык с травой) до -130
+  const sp = sandGeo.attributes.position;
+  for (let i = 0; i < sp.count; i++) sp.setY(i, terrainHeight(sp.getZ(i)));
+  // мокрый песок у кромки воды: тёмная полоса там, куда набегает прибой
+  const sandCols = new Float32Array(sp.count * 3);
+  for (let i = 0; i < sp.count; i++) {
+    const z = sp.getZ(i);
+    let wet = 1 - Math.max(0, Math.min(1, (z + 12) / 10));         // мокро до z ≈ -12, к -2 высыхает
+    wet *= Math.max(0, Math.min(1, (z + 55) / 25));                // глубже под водой дно снова светлеет
+    sandCols[i * 3] = 1 - wet * 0.30;
+    sandCols[i * 3 + 1] = 1 - wet * 0.32;
+    sandCols[i * 3 + 2] = 1 - wet * 0.38;
+  }
+  sandGeo.setAttribute('color', new THREE.Float32BufferAttribute(sandCols, 3));
+  sandGeo.computeVertexNormals();
+  const sand = new THREE.Mesh(sandGeo, sandMat);
+  sand.receiveShadow = true;
+  scene.add(sand);
+
+  // дно моря вдали
+  const seaFloorGeo = new THREE.PlaneGeometry(4000, 2000);
+  const sfCols = new Float32Array(seaFloorGeo.attributes.position.count * 3).fill(1);
+  seaFloorGeo.setAttribute('color', new THREE.Float32BufferAttribute(sfCols, 3));
+  const suv = seaFloorGeo.attributes.uv;
+  for (let i = 0; i < suv.count; i++) suv.setY(i, suv.getY(i) * 12.5);
+  const seaFloor = new THREE.Mesh(seaFloorGeo, sandMat);
+  seaFloor.rotation.x = -Math.PI / 2;
+  seaFloor.position.set(0, -3.0, -1130);
+  scene.add(seaFloor);
+
+  // ---------- море ----------
+  // Вода — шейдер на одной плоскости: у берега прозрачная, сквозь неё видно песок, дальше
+  // наливается синевой; по поверхности бегут небольшие волны, у кромки пенится прибой, на волнах играют блики.
+  const waterUniforms = {
+    uTime: { value: 0 },
+    uWaterY: { value: WATER_Y },
+    uSunDir: { value: sunDir.clone() },
+    uCam: { value: new THREE.Vector3() },
+    uSky: { value: new THREE.Vector3(0.663, 0.812, 0.910) },       // sRGB цвет неба (SKY)
+    uFogColor: { value: new THREE.Vector3(0.663, 0.812, 0.910) },
+    uFogNear: { value: 60 },
+    uFogFar: { value: 230 }
+  };
+
+  const waterMat = new THREE.ShaderMaterial({
+    uniforms: waterUniforms,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    vertexShader: `
+      varying vec3 vWorld;
+      void main() {
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorld = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime, uWaterY, uFogNear, uFogFar;
+      uniform vec3 uSunDir, uCam, uSky, uFogColor;
+      varying vec3 vWorld;
+
+      // та же форма дна, что terrainHeight() в игре
+      float terrainH(float z) {
+        if (z >= 30.0) return 0.0;
+        if (z >= -30.0) return (z - 30.0) * 0.0075;
+        if (z >= -90.0) return -0.45 - ((-30.0 - z) / 60.0) * 2.55;
+        return -3.0;
+      }
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        float a = hash21(i), b = hash21(i + vec2(1.0, 0.0));
+        float c = hash21(i + vec2(0.0, 1.0)), d = hash21(i + vec2(1.0, 1.0));
+        return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+      }
+
+      // небольшие волны к берегу: x — высота, yz — наклон поверхности
+      // (dirX, dirZ, волновое число, амплитуда)
+      const vec4 W1 = vec4(0.32, 0.95, 0.698, 0.065);
+      const vec4 W2 = vec4(-0.42, 0.91, 0.838, 0.040);
+      const vec4 W3 = vec4(0.15, 0.99, 1.208, 0.024);
+      const vec4 W4 = vec4(0.75, 0.66, 2.990, 0.013);
+      const vec4 W5 = vec4(-0.60, 0.80, 4.830, 0.008);
+      const vec4 W6 = vec4(0.80, 0.60, 6.300, 0.006);
+      const vec4 W7 = vec4(-0.50, 0.86, 9.400, 0.004);
+      const vec4 W8 = vec4(0.94, -0.34, 12.700, 0.0022);
+      vec3 waves(vec2 p, float t) {
+        float h = 0.0;
+        vec2 g = vec2(0.0);
+        float ph, c;
+        ph = dot(W1.xy, p) * W1.z - t * 1.35;        c = cos(ph); h += W1.w * sin(ph); g += W1.xy * (W1.w * W1.z * c);
+        ph = dot(W2.xy, p) * W2.z - t * 1.65 + 1.7;  c = cos(ph); h += W2.w * sin(ph); g += W2.xy * (W2.w * W2.z * c);
+        ph = dot(W3.xy, p) * W3.z - t * 1.95 + 4.1;  c = cos(ph); h += W3.w * sin(ph); g += W3.xy * (W3.w * W3.z * c);
+        ph = dot(W4.xy, p) * W4.z - t * 2.50 + 0.6;  c = cos(ph); h += W4.w * sin(ph); g += W4.xy * (W4.w * W4.z * c);
+        ph = dot(W5.xy, p) * W5.z - t * 3.10 + 2.9;  c = cos(ph); h += W5.w * sin(ph); g += W5.xy * (W5.w * W5.z * c);
+        ph = dot(W6.xy, p) * W6.z - t * 3.40 + 0.9;  c = cos(ph); h += W6.w * sin(ph); g += W6.xy * (W6.w * W6.z * c);
+        ph = dot(W7.xy, p) * W7.z - t * 4.30 + 5.3;  c = cos(ph); h += W7.w * sin(ph); g += W7.xy * (W7.w * W7.z * c);
+        ph = dot(W8.xy, p) * W8.z - t * 5.20 + 3.7;  c = cos(ph); h += W8.w * sin(ph); g += W8.xy * (W8.w * W8.z * c);
+        return vec3(h, g);
+      }
+
+      void main() {
+        vec2 p = vWorld.xz;
+        float t = uTime;
+        float baseDepth = uWaterY - terrainH(p.y);          // глубина без волн
+
+        // Прибой у берега: вода медленно накатывает и отступает, а кромка неровная —
+        // языки прибоя и мелкие завитки бегут вдоль берега (никаких прямых линий и углов).
+        float swash = 0.010 * sin(t * 0.50 + p.x * 0.045)
+                    + 0.004 * sin(t * 0.74 - p.x * 0.115 + 1.3)
+                    + 0.004 * sin(p.x * 0.170 - t * 0.30 + 2.1);
+        float lang1 = vnoise(vec2(p.x * 0.33 + t * 0.06, 3.1));
+        float lang2 = vnoise(vec2(p.x * 0.85 - t * 0.12, 8.4));
+        float dl0 = baseDepth + swash + (lang1 - 0.5) * 0.018 + (lang2 - 0.5) * 0.006;
+        if (dl0 <= 0.0) discard;
+
+        // поле волн слегка «гуляет» — гребни изгибаются, прямых полос нет
+        vec2 wq = p * 0.045;
+        float wa = vnoise(wq + vec2(t * 0.03, 11.3));
+        float wb = vnoise(wq.yx + vec2(7.7, -t * 0.025) + wa * 0.7);
+        vec2 wp = p + (vec2(wa, wb) - 0.5) * 5.0;
+        vec3 wvAll = waves(wp, t);
+        float dampH = smoothstep(0.05, 0.85, baseDepth);                  // высота волн у кромки затухает
+        float dampN = mix(0.35, 1.0, smoothstep(0.02, 0.60, baseDepth)); // рябь на поверхности остаётся и у берега
+        vec3 wv = vec3(wvAll.x * dampH, wvAll.yz * dampN);
+        float dl = dl0 + wv.x * 0.6;                                      // глубина под этой волной
+
+        vec3 V = normalize(uCam - vWorld);
+        vec3 col;
+        float alpha;
+
+        if (gl_FrontFacing) {
+          vec3 n = normalize(vec3(-wv.y, 1.0, -wv.z));
+          float ndv = clamp(dot(n, V), 0.0, 1.0);
+          float fres = pow(1.0 - ndv, 4.0);
+
+          vec3 cShallow = vec3(0.36, 0.78, 0.76);
+          vec3 cMid = vec3(0.12, 0.45, 0.60);
+          vec3 cDeep = vec3(0.07, 0.30, 0.47);
+          col = mix(cShallow, cMid, smoothstep(0.10, 1.10, dl));
+          col = mix(col, cDeep, smoothstep(1.10, 2.30, dl));
+          alpha = mix(0.13, 0.86, smoothstep(0.0, 2.2, dl));
+
+          // пологие волны чуть светлее со стороны солнца — рябь читается даже без бликов
+          vec3 L = normalize(uSunDir + vec3(0.0, 0.55, 0.0));
+          float lit = clamp(dot(n, L), 0.0, 1.0);
+          col *= 0.78 + 0.42 * lit;
+
+          // гребни волн светлее и плотнее, ложбины — темнее и прозрачнее
+          float hN = wv.x / 0.14;
+          col *= 1.0 + 0.12 * hN;
+          alpha = clamp(alpha * (1.0 + 0.40 * hN), 0.0, 1.0);
+
+          // небо отражается на пологих лучах зрения (у горизонта — светлее, как дымка)
+          vec3 R = reflect(-V, n);
+          vec3 skyR = mix(vec3(0.76, 0.87, 0.95), uSky, pow(clamp(R.y, 0.0, 1.0), 0.55));
+          col = mix(col, skyR, fres * 0.62);
+          alpha = max(alpha, fres * 0.78);
+
+          // солнечная дорожка и искры на волнах
+          float sd = max(dot(R, uSunDir), 0.0);
+          float spark = 0.30 + 0.70 * vnoise(p * 2.4 + vec2(t * 0.22, -t * 0.16));
+          float glint = pow(sd, 180.0) * 1.7 * spark;
+          float sheen = pow(sd, 20.0) * 0.055;
+          col += vec3(1.0, 0.96, 0.84) * (glint + sheen);
+          alpha = clamp(alpha + glint * 0.7 + sheen * 0.5, 0.0, 1.0);
+
+          // прибой: кружево пены у кромки и рваная полоса от набегающей волны
+          float n1 = vnoise(vec2(p.x * 1.1 + t * 0.10, p.y * 2.0 - t * 0.16));
+          float n2 = vnoise(vec2(p.x * 3.3 - t * 0.14, p.y * 5.6 + t * 0.20));
+          float n3 = vnoise(vec2(p.x * 8.0 + t * 0.22, p.y * 11.0 - t * 0.25));
+          float lace = smoothstep(0.38, 0.72, n1 * 0.45 + n2 * 0.35 + n3 * 0.20);
+          float edgeFoam = (1.0 - smoothstep(0.002, 0.024, dl0)) * (0.15 + 0.85 * lace);
+          float bandC = 0.058 + 0.016 * sin(t * 0.50 + p.x * 0.045 + 0.7) + (lang1 - 0.5) * 0.020;
+          float band = 1.0 - smoothstep(0.0, 0.016, abs(dl0 - bandC));
+          float bandFoam = band * smoothstep(0.35, 0.68, lace) * 0.72;
+          float foam = clamp(edgeFoam + bandFoam, 0.0, 1.0);
+          col = mix(col, vec3(0.97, 0.99, 1.0), foam);
+          alpha = max(alpha, foam);
+          alpha *= smoothstep(0.0, 0.008, dl0);           // мягкая кромка воды
+        } else {
+          // вид из-под воды: поверхность светлая и почти не просвечивает
+          vec3 nU = normalize(vec3(wv.y, -1.0, wv.z));
+          float ndv = clamp(dot(nU, V), 0.0, 1.0);
+          float fU = pow(1.0 - ndv, 2.5);
+          col = mix(vec3(0.14, 0.50, 0.62), vec3(0.72, 0.93, 0.94), 0.25 + 0.75 * fU);
+          alpha = mix(0.80, 0.97, fU);
+        }
+
+        // туман сцены: море растворяется в дымке горизонта (и в синеве под водой)
+        float fg = smoothstep(uFogNear, uFogFar, length(uCam - vWorld));
+        col = mix(col, uFogColor, fg);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `
+  });
+  // Плоскость воды приподнята над номинальным уровнем на WATER_LIFT: иначе в зоне прибоя песок
+  // оказывается выше плоскости и depth-буфер режет воду ровной прямой линией. Высоту прибоя
+  // (swash) считает шейдер от номинального uWaterY = WATER_Y, а плоскость обязана быть выше песка
+  // там, где dl0 > 0 (макс. подъём прибоя ~0.03 м).
+  const WATER_LIFT = 0.06;
+  const water = new THREE.Mesh(new THREE.PlaneGeometry(4000, 2300), waterMat);
+  water.rotation.x = -Math.PI / 2;
+  water.position.set(0, WATER_Y + WATER_LIFT, 30 - 1150);
+  scene.add(water);
+  waterUniforms.uWaterY.value = WATER_Y;
+
+  // ---------- подводная дымка ----------
+  // когда камера уходит под воду, небо и туман сцены синеют, а дальний план тонет в глубине
+  const bgCol = scene.background;
+  const SKY_COLOR = new THREE.Color(SKY);
+  const UW_COLOR = new THREE.Color(0x186280);
+  const SKY_SRGB = [0.663, 0.812, 0.910];
+  const UW_SRGB = [0.094, 0.384, 0.502];
+  const uwEl = document.getElementById('uw');
+
+  // ---------- небо: солнце, облака и горы вдалеке ----------
+  const SKY_LIN = new THREE.Color(SKY).convertSRGBToLinear();
+  const sky = new THREE.Group();          // солнце и горы едут за игроком и потому всегда остаются вдали
+  scene.add(sky);
+
+  // мягкое круглое пятно — из него собираем диск солнца и его ореол
+  function radialTexture(stops) {
+    const S = 256;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+    for (let i = 0; i < stops.length; i++) gr.addColorStop(stops[i][0], stops[i][1]);
+    g.fillStyle = gr;
+    g.fillRect(0, 0, S, S);
+    const t = new THREE.CanvasTexture(cv);
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  const sunPos = sunDir.clone().multiplyScalar(650);
+  const sunHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: radialTexture([
+      [0, 'rgba(255,226,158,0.9)'], [0.2, 'rgba(255,214,138,0.45)'],
+      [0.48, 'rgba(255,206,128,0.16)'], [1, 'rgba(255,200,120,0)']
+    ]),
+    transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending, opacity: 0.9
+  }));
+  sunHalo.position.copy(sunPos);
+  sunHalo.scale.set(330, 330, 1);
+
+  const sunDisc = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: radialTexture([
+      [0, 'rgba(255,255,248,1)'], [0.5, 'rgba(255,252,230,1)'],
+      [0.66, 'rgba(255,238,170,0.8)'], [1, 'rgba(255,232,150,0)']
+    ]),
+    transparent: true, depthWrite: false, fog: false
+  }));
+  sunDisc.position.copy(sunPos);
+  sunDisc.scale.set(86, 86, 1);
+  sky.add(sunHalo, sunDisc);
+
+  // пушистое облако: крупные клубы в середине, мелкие по краям, снизу — голубоватая тень
+  function cloudTexture() {
+    const W = 256, H = 128;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    for (let i = 0; i < 30; i++) {
+      const t = (i + 0.5) / 30;
+      const env = Math.sin(Math.PI * t);
+      const x = 26 + t * (W - 52) + (Math.random() - 0.5) * 14;
+      const r = 9 + env * env * 24 + Math.random() * 8;
+      const y = H * 0.62 - env * (14 + Math.random() * 22);
+      const gr = g.createRadialGradient(x, y - r * 0.25, r * 0.1, x, y, r);
+      gr.addColorStop(0, 'rgba(255,255,255,0.95)');
+      gr.addColorStop(0.55, 'rgba(255,255,255,0.62)');
+      gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    g.globalCompositeOperation = 'source-atop';
+    const shade = g.createLinearGradient(0, H * 0.45, 0, H * 0.95);
+    shade.addColorStop(0, 'rgba(168,192,220,0)');
+    shade.addColorStop(1, 'rgba(168,192,220,0.75)');
+    g.fillStyle = shade;
+    g.fillRect(0, 0, W, H);
+    g.globalCompositeOperation = 'destination-out';
+    const cut = g.createLinearGradient(0, H * 0.66, 0, H * 0.95);
+    cut.addColorStop(0, 'rgba(0,0,0,0)');
+    cut.addColorStop(1, 'rgba(0,0,0,1)');
+    g.fillStyle = cut;
+    g.fillRect(0, H * 0.66, W, H * 0.34);
+    g.globalCompositeOperation = 'source-over';
+    const t = new THREE.CanvasTexture(cv);
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  const cloudMaps = [cloudTexture(), cloudTexture(), cloudTexture()];
+  const clouds = [];
+  const CLOUD_SPAN = 780, CLOUD_HALF = CLOUD_SPAN / 2;
+  for (let i = 0; i < 36; i++) {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: cloudMaps[i % cloudMaps.length], transparent: true, depthWrite: false, fog: false,
+      opacity: 0.72 + Math.random() * 0.24
+    }));
+    const w = 70 + Math.random() * 80;
+    s.scale.set(w, w * 0.46, 1);
+    const y = 46 + Math.random() * 52;
+    let bx = 0, bz = 0;
+    for (let tries = 0; tries < 24; tries++) {      // не ставим облако прямо на солнце и над самой головой
+      bx = (Math.random() - 0.5) * CLOUD_SPAN;
+      bz = (Math.random() - 0.5) * CLOUD_SPAN;
+      const r = Math.hypot(bx, bz);
+      const toward = (bx * sunDir.x + y * sunDir.y + bz * sunDir.z) / (Math.hypot(bx, y, bz) || 1);
+      if (r > 90 && toward < 0.93) break;
+    }
+    s.userData = { bx: bx, bz: bz, y: y, spd: 1.1 + Math.random() * 1.6 };
+    s.position.set(bx, y, bz);
+    scene.add(s);
+    clouds.push(s);
+  }
+
+  // горы вдалеке: низкополигональные вершины по кругу горизонта, заранее подкрашенные дымкой
+  (function buildMountains() {
+    const pos = [], col = [];
+    function hazed(hex, br, haze) {
+      const c = new THREE.Color(hex).convertSRGBToLinear();
+      c.multiplyScalar(br);
+      return c.lerp(SKY_LIN, haze);
+    }
+    function face(ax, ay, az, bx, by, bz, cx, cy, cz, color) {
+      pos.push(ax, ay, az, bx, by, bz, cx, cy, cz);
+      col.push(color.r, color.g, color.b, color.r, color.g, color.b, color.r, color.g, color.b);
+    }
+    function peak(cx, cz, baseR, height, seg, rot, rockHex, haze, snowFrac, snowHaze) {
+      const baseY = -3, apexY = baseY + height;
+      // вершина чуть сдвинута в сторону, основание — ломаный многоугольник: горы не выглядят ровными пирамидами
+      const leanA = Math.random() * Math.PI * 2, lean = baseR * (0.03 + Math.random() * 0.09);
+      const ax = cx + Math.cos(leanA) * lean, az = cz + Math.sin(leanA) * lean;
+      const vx = [], vz = [];
+      for (let i = 0; i < seg; i++) {
+        const a = rot + (i / seg) * Math.PI * 2 + (Math.random() - 0.5) * (Math.PI * 2 / seg) * 0.34;
+        const rr = baseR * (0.86 + Math.random() * 0.28);
+        vx.push(cx + Math.cos(a) * rr);
+        vz.push(cz + Math.sin(a) * rr);
+      }
+      for (let i = 0; i < seg; i++) {
+        const j = (i + 1) % seg;
+        const x0 = vx[i], z0 = vz[i], x1 = vx[j], z1 = vz[j];
+        // яркость грани: к солнцу светлее, в тени темнее
+        const e1x = ax - x0, e1y = height, e1z = az - z0;
+        const e2x = x1 - x0, e2z = z1 - z0;
+        let nx = e1y * e2z, ny = e1z * e2x - e1x * e2z, nz = -e1y * e2x;
+        const nl = Math.hypot(nx, ny, nz) || 1;
+        nx /= nl; ny /= nl; nz /= nl;
+        const lit = Math.max(0, nx * sunDir.x + ny * sunDir.y + nz * sunDir.z);
+        const br = 0.76 + 0.32 * lit + (Math.random() - 0.5) * 0.05;
+        face(x0, baseY, z0, ax, apexY, az, x1, baseY, z1, hazed(rockHex, br, haze));
+        if (snowFrac > 0) {
+          // снежная шапка повторяет форму вершины и лежит чуть шире склонов, чтобы не мигала с камнем
+          const f = snowFrac * 1.05, sy = apexY - height * snowFrac;
+          const s0x = ax + (x0 - ax) * f, s0z = az + (z0 - az) * f;
+          const s1x = ax + (x1 - ax) * f, s1z = az + (z1 - az) * f;
+          face(s0x, sy, s0z, ax, apexY + 0.4, az, s1x, sy, s1z,
+               hazed(0xf2f8ff, 0.86 + 0.14 * lit, snowHaze));
+        }
+      }
+    }
+    // горы только со стороны суши (+Z), над морем — чистая линия горизонта;
+    // углы a в локальных координатах sky: cos a — вдоль берега, sin a — вглубь суши
+    const A0 = 0.2, A1 = Math.PI - 0.2;
+    // дальний хребет — выше, бледнее и со снежными шапками
+    const FAR = 13;
+    for (let i = 0; i < FAR; i++) {
+      const a = A0 + ((i + 0.5) / FAR) * (A1 - A0) + (Math.random() - 0.5) * 0.14;
+      const R = 475 + (Math.random() - 0.5) * 36;
+      const h = 30 + Math.random() * 34;
+      peak(Math.cos(a) * R, Math.sin(a) * R, h * (1.15 + Math.random() * 0.55), h,
+           6 + ((Math.random() * 3) | 0), Math.random() * 6.3, 0x5d7f96, 0.72,
+           Math.random() < 0.7 ? 0.26 + Math.random() * 0.12 : 0, 0.56);
+    }
+    // ближние горы — темнее и круче
+    const NEAR = 11;
+    for (let i = 0; i < NEAR; i++) {
+      const a = A0 + ((i + 0.5) / NEAR) * (A1 - A0) + (Math.random() - 0.5) * 0.18;
+      const R = 386 + (Math.random() - 0.5) * 34;
+      const h = 26 + Math.random() * 38;
+      peak(Math.cos(a) * R, Math.sin(a) * R, h * (1.05 + Math.random() * 0.5), h,
+           7 + ((Math.random() * 3) | 0), Math.random() * 6.3, 0x4e6f7c, 0.54,
+           Math.random() < 0.55 ? 0.24 + Math.random() * 0.1 : 0, 0.42);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    geo.computeBoundingSphere();
+    sky.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false })));
+  })();
+
+  // ---------- человек ----------
+  const COL = { skin: 0xe3ae83, shirt: 0x3568c9, pants: 0x2f3a52, shoe: 0x232323, hair: 0x3b2a1e };
+
+  function mat(color) {
+    return new THREE.MeshStandardMaterial({ color: color, roughness: 0.85, metalness: 0 });
+  }
+  function capsule(r, len, color) {
+    const geo = new THREE.CapsuleGeometry(r, len, 5, 14);
+    const m = new THREE.Mesh(geo, mat(color));
+    m.castShadow = true;
+    return m;
+  }
+  // капсула, подвешенная за верхнюю точку (для рук и ног)
+  function hanging(r, len, color) {
+    const geo = new THREE.CapsuleGeometry(r, len, 5, 14);
+    geo.translate(0, -(len / 2 + r), 0);
+    const m = new THREE.Mesh(geo, mat(color));
+    m.castShadow = true;
+    return m;
+  }
+
+  // ---------- пляжные зонтики и полотенца ----------
+  function umbrella(x, z, color, towelColor) {
+    const g = new THREE.Group();
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 2.5, 8), mat(0xe9e9e9));
+    pole.position.y = 1.25;
+    const top = new THREE.Mesh(new THREE.ConeGeometry(1.7, 0.75, 14), mat(color));
+    top.position.y = 2.55;
+    pole.castShadow = top.castShadow = true;
+    g.add(pole, top);
+    const towel = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.04, 1.9), mat(towelColor));
+    towel.position.set(0.8, 0.03, 0.2);
+    towel.rotation.y = 0.3;
+    towel.receiveShadow = true;
+    g.add(towel);
+    g.position.set(x, terrainHeight(z), z);
+    scene.add(g);
+  }
+  umbrella(-11, 10, 0xe2533c, 0x2e9bd6);
+  umbrella(9, 14, 0x2f9e6a, 0xf2c14e);
+  umbrella(23, 6, 0x3271c8, 0xe66a8a);
+
+  const player = new THREE.Group();          // позиция в мире + поворот
+  const body = new THREE.Group();            // покачивание при ходьбе
+  player.add(body);
+  scene.add(player);
+
+  // ноги
+  const legL = new THREE.Group(); legL.position.set(-0.135, 0.8, 0);
+  const legR = new THREE.Group(); legR.position.set(0.135, 0.8, 0);
+  legL.add(hanging(0.115, 0.56, COL.pants));
+  legR.add(hanging(0.115, 0.56, COL.pants));
+  [legL, legR].forEach(function (leg) {
+    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.09, 0.28), mat(COL.shoe));
+    shoe.position.set(0, -0.77, 0.05);
+    shoe.castShadow = true;
+    leg.add(shoe);
+  });
+  body.add(legL, legR);
+
+  // торс
+  const torso = capsule(0.18, 0.28, COL.shirt);
+  torso.position.set(0, 1.12, 0);
+  body.add(torso);
+
+  // руки
+  const armL = new THREE.Group(); armL.position.set(-0.262, 1.41, 0); armL.rotation.z = 0.09;
+  const armR = new THREE.Group(); armR.position.set(0.262, 1.41, 0); armR.rotation.z = -0.09;
+  armL.add(hanging(0.08, 0.46, COL.shirt));
+  armR.add(hanging(0.08, 0.46, COL.shirt));
+  body.add(armL, armR);
+
+  // шея
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.08, 0.12, 14), mat(COL.skin));
+  neck.position.set(0, 1.46, 0);
+  neck.castShadow = true;
+  body.add(neck);
+
+  // голова
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.175, 20, 16), mat(COL.skin));
+  head.position.set(0, 1.69, 0);
+  head.castShadow = true;
+  body.add(head);
+
+  // волосы (шапкой сверху-сзади)
+  const hair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.178, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.55),
+    mat(COL.hair)
+  );
+  hair.position.set(0, 1.69, -0.012);
+  hair.rotation.x = -0.22;
+  hair.castShadow = true;
+  body.add(hair);
+
+  // глаза — чтобы было видно, куда смотрит
+  const eyeGeo = new THREE.SphereGeometry(0.024, 10, 8);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: 0x1d1a17 });
+  [-0.062, 0.062].forEach(function (x) {
+    const eye = new THREE.Mesh(eyeGeo, eyeMat);
+    eye.position.set(x, 1.705, 0.162);
+    body.add(eye);
+  });
+
+  // ---------- ввод ----------
+  const keys = Object.create(null);
+  addEventListener('keydown', function (e) {
+    keys[e.code] = true;
+    if (e.code === 'Escape') releaseMouse();
+    if (e.code === 'Space' || e.code.indexOf('Arrow') === 0) e.preventDefault();
+  });
+  addEventListener('keyup', function (e) { keys[e.code] = false; });
+  addEventListener('blur', function () {
+    for (const k in keys) keys[k] = false;
+    releaseMouse();
+  });
+  document.addEventListener('visibilitychange', function () { if (document.hidden) releaseMouse(); });
+
+  let camYaw = 0, camPitch = 0.22, camDist = 5.5;
+  let locked = false;      // мышь захвачена: курсор не нужен, камера идёт за движением
+  let freeLook = false;    // запасной режим, если браузер не даёт захватить мышь
+  let dragging = false, lastX = 0, lastY = 0;
+
+  const cv = renderer.domElement;
+
+  // отпустить мышь: работает и когда браузер сам обрабатывает Esc
+  function releaseMouse() {
+    if (document.exitPointerLock && document.pointerLockElement) document.exitPointerLock();
+  }
+
+  const PITCH_MAX = Math.PI / 2;   // ровно сверху: камера строго над персонажем
+  const CAM_MIN_Y = 0.45;          // ниже этой высоты над землёй камера не опускается
+
+  // нижний предел наклона зависит от зума: вблизи можно ниже, вдали — нет, иначе объектив уходит под землю
+  function pitchMin() {
+    return Math.asin(Math.max(-0.95, Math.min(0.95, (CAM_MIN_Y - 0.9) / camDist)));
+  }
+
+  function look(dx, dy) {
+    camYaw -= dx * 0.005;
+    camPitch = Math.max(pitchMin(), Math.min(PITCH_MAX, camPitch + dy * 0.004));
+  }
+
+  // клик — захват мыши: дальше она вращает камеру без нажатых кнопок, Esc — отпустить
+  cv.addEventListener('click', function () {
+    if (locked || !cv.requestPointerLock) return;
+    try {
+      const r = cv.requestPointerLock();
+      if (r && r.catch) r.catch(function () { freeLook = true; });
+    } catch (err) { freeLook = true; }
+  });
+  document.addEventListener('pointerlockchange', function () {
+    locked = document.pointerLockElement === cv;
+    lockBadge.classList.toggle('on', locked);
+    if (locked) freeLook = false;
+    else showHint(3000);
+  });
+  document.addEventListener('pointerlockerror', function () { freeLook = true; });
+
+  // правая кнопка тоже отпускает мышь
+  addEventListener('mousedown', function (e) { if (locked && e.button === 2) releaseMouse(); });
+  addEventListener('contextmenu', function (e) { if (locked) e.preventDefault(); });
+
+  addEventListener('mousemove', function (e) {
+    if (locked) look(e.movementX || 0, e.movementY || 0);
+    else if (freeLook && e.target === cv) look(e.movementX || 0, e.movementY || 0);
+  });
+
+  // перетаскивание — только если захват недоступен
+  cv.addEventListener('pointerdown', function (e) {
+    if (locked || freeLook) return;
+    dragging = true; lastX = e.clientX; lastY = e.clientY;
+    if (cv.setPointerCapture) cv.setPointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointermove', function (e) {
+    if (!dragging || locked || freeLook) return;
+    look(e.clientX - lastX, e.clientY - lastY);
+    lastX = e.clientX; lastY = e.clientY;
+  });
+  cv.addEventListener('pointerup', function (e) {
+    dragging = false;
+    if (cv.releasePointerCapture && cv.hasPointerCapture && cv.hasPointerCapture(e.pointerId)) cv.releasePointerCapture(e.pointerId);
+  });
+  cv.addEventListener('pointercancel', function () { dragging = false; });
+  cv.addEventListener('wheel', function (e) {
+    e.preventDefault();
+    camDist = Math.max(2.5, Math.min(12, camDist + e.deltaY * 0.0035));
+    camPitch = Math.max(pitchMin(), camPitch);
+  }, { passive: false });
+
+  addEventListener('resize', function () {
+    camera.aspect = innerWidth / innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(innerWidth, innerHeight);
+  });
+
+  // ---------- физика / анимация ----------
+  const WALK = 3.0, RUN = 6.2, GRAVITY = 18, JUMP = 5.2;
+
+  const vel = new THREE.Vector2(0, 0);
+  let vy = 0, onGround = true, walkPhase = 0, idleTime = 0, tSec = 0;
+  let uw = 0, uwShown = -1;      // 0 — камера над водой, 1 — под водой (плавно)
+  player.rotation.y = Math.PI;   // стартом лицом к морю
+
+  const camPos = new THREE.Vector3();
+  const lookAt = new THREE.Vector3(0, 1.3, 0);
+  let camInit = false;
+
+  const hint = document.getElementById('hint');
+  const lockBadge = document.getElementById('lock');
+  let hintTimer = 0;
+  function showHint(ms) {
+    hint.style.opacity = '1';
+    clearTimeout(hintTimer);
+    hintTimer = setTimeout(function () { hint.style.opacity = '0'; }, ms || 8000);
+  }
+  showHint(9000);
+
+  const clock = new THREE.Clock();
+
+  function frame() {
+    requestAnimationFrame(frame);
+    const dt = Math.min(clock.getDelta(), 0.05);
+    tSec += dt;
+
+    // море: волны, блики и прибой считает шейдер (уровень воды задаёт uWaterY = WATER_Y)
+    waterUniforms.uTime.value = tSec;
+
+    // небо: солнце и горы едут за игроком (всегда вдали), облака плывут по ветру и заворачиваются вокруг
+    sky.position.set(player.position.x, 0, player.position.z);
+    for (let i = 0; i < clouds.length; i++) {
+      const c = clouds[i], u = c.userData;
+      const rx = (((u.bx + tSec * u.spd - player.position.x + CLOUD_HALF) % CLOUD_SPAN) + CLOUD_SPAN) % CLOUD_SPAN - CLOUD_HALF;
+      const rz = (((u.bz - player.position.z + CLOUD_HALF) % CLOUD_SPAN) + CLOUD_SPAN) % CLOUD_SPAN - CLOUD_HALF;
+      c.position.set(player.position.x + rx, u.y, player.position.z + rz);
+    }
+
+    // направление ввода относительно камеры
+    let ix = 0, iz = 0;
+    if (keys.KeyW || keys.ArrowUp) iz -= 1;
+    if (keys.KeyS || keys.ArrowDown) iz += 1;
+    if (keys.KeyA || keys.ArrowLeft) ix -= 1;
+    if (keys.KeyD || keys.ArrowRight) ix += 1;
+    const hasInput = (ix !== 0 || iz !== 0);
+    if (hasInput) { const l = Math.hypot(ix, iz); ix /= l; iz /= l; }
+
+    const fwdX = -Math.sin(camYaw), fwdZ = -Math.cos(camYaw);
+    const rgtX = Math.cos(camYaw), rgtZ = -Math.sin(camYaw);
+    const w = -iz;
+    const dirX = rgtX * ix + fwdX * w;
+    const dirZ = rgtZ * ix + fwdZ * w;
+
+    // где мы: на суше, в воде по колено или с головой под водой (идём по дну)
+    const hTerr = terrainHeight(player.position.z);
+    const depth = WATER_Y - hTerr;                       // глубина воды над дном
+    const running = keys.ShiftLeft || keys.ShiftRight;
+    const wade = Math.max(0, Math.min(1, depth / 1.6));
+    const speed = (running ? RUN : WALK) * (1 - 0.45 * wade);
+    const k = 1 - Math.exp(-12 * dt);
+    vel.x += (dirX * speed - vel.x) * k;
+    vel.y += (dirZ * speed - vel.y) * k;
+    if (!hasInput && vel.lengthSq() < 0.0004) vel.set(0, 0);
+
+    player.position.x += vel.x * dt;
+    player.position.z += vel.y * dt;
+
+    // разворот в сторону движения
+    if (hasInput) {
+      const target = Math.atan2(dirX, dirZ);
+      let d = target - player.rotation.y;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      player.rotation.y += d * (1 - Math.exp(-14 * dt));
+    }
+
+    // прыжок (в глубокой воде не прыгаем)
+    const floorY = hTerr;
+    if (onGround && keys.Space && depth < 1.2) { vy = JUMP; onGround = false; }
+    vy -= GRAVITY * dt;
+    player.position.y += vy * dt;
+    if (player.position.y <= floorY) {
+      vy = 0; onGround = true;
+      player.position.y = floorY;
+    }
+
+    // анимация ходьбы
+    const hSpeed = vel.length();
+    const amp = Math.min(hSpeed / RUN, 1);
+    if (hSpeed > 0.15) walkPhase += dt * (4 + hSpeed * 1.5);
+    const swing = Math.sin(walkPhase) * 0.6 * amp;
+
+    if (!onGround) {
+      legL.rotation.x += (0.45 - legL.rotation.x) * 0.2;
+      legR.rotation.x += (-0.25 - legR.rotation.x) * 0.2;
+      armL.rotation.x += (-0.9 - armL.rotation.x) * 0.2;
+      armR.rotation.x += (-0.9 - armR.rotation.x) * 0.2;
+    } else {
+      legL.rotation.x = swing;
+      legR.rotation.x = -swing;
+      armL.rotation.x = -swing * 0.85;
+      armR.rotation.x = swing * 0.85;
+    }
+    body.position.y = onGround ? Math.abs(Math.sin(walkPhase)) * 0.035 * amp : 0;
+
+    // камера от третьего лица
+    const cp = Math.cos(camPitch);
+    camPos.set(
+      Math.sin(camYaw) * cp * camDist,
+      Math.sin(camPitch) * camDist + 0.9,
+      Math.cos(camYaw) * cp * camDist
+    ).add(player.position);
+    // пол камеры — 0.45 м над дном под ней; на глубине камера уходит под воду вслед за персонажем
+    const camFloor = terrainHeight(camPos.z) + CAM_MIN_Y;
+    if (camPos.y < camFloor) camPos.y = camFloor;
+
+    if (!camInit) { camera.position.copy(camPos); camInit = true; }
+    else camera.position.lerp(camPos, 1 - Math.exp(-10 * dt));
+    const camFloorNow = terrainHeight(camera.position.z) + CAM_MIN_Y;
+    if (camera.position.y < camFloorNow) camera.position.y = camFloorNow;
+
+    lookAt.lerp(
+      new THREE.Vector3(player.position.x, player.position.y + 1.3, player.position.z),
+      1 - Math.exp(-14 * dt)
+    );
+    // у самого верха «верх экрана» доворачивается вместе с мышью — вид строго сверху остаётся управляемым
+    const upT = Math.max(0, Math.min(1, (camPitch - 1.15) / (PITCH_MAX - 1.15)));
+    camera.up.set(-Math.sin(camYaw) * upT, 1 - upT, -Math.cos(camYaw) * upT).normalize();
+    camera.lookAt(lookAt);
+
+    // солнце и тень едут за игроком
+    sun.position.copy(player.position).addScaledVector(sunDir, 60);
+    sunTarget.position.copy(player.position);
+
+    // камера под водой: мир тонет в сине-зелёной дымке, небо и облака скрываются
+    const under = camera.position.y < WATER_Y - 0.03;
+    uw += ((under ? 1 : 0) - uw) * (1 - Math.exp(-9 * dt));
+    if (uw < 0.001) uw = 0; else if (uw > 0.999) uw = 1;
+    bgCol.copy(SKY_COLOR).lerp(UW_COLOR, uw);
+    scene.fog.color.copy(bgCol);
+    scene.fog.near = 60 + (1.5 - 60) * uw;
+    scene.fog.far = 230 + (38 - 230) * uw;
+    waterUniforms.uFogNear.value = scene.fog.near;
+    waterUniforms.uFogFar.value = scene.fog.far;
+    waterUniforms.uFogColor.value.set(
+      SKY_SRGB[0] + (UW_SRGB[0] - SKY_SRGB[0]) * uw,
+      SKY_SRGB[1] + (UW_SRGB[1] - SKY_SRGB[1]) * uw,
+      SKY_SRGB[2] + (UW_SRGB[2] - SKY_SRGB[2]) * uw
+    );
+    if (Math.abs(uw - uwShown) > 0.002) { uwShown = uw; uwEl.style.opacity = uw.toFixed(3); }
+    const openSky = uw < 0.5;
+    if (sky.visible !== openSky) {
+      sky.visible = openSky;
+      for (let i = 0; i < clouds.length; i++) clouds[i].visible = openSky;
+    }
+    waterUniforms.uCam.value.copy(camera.position);
+
+    renderer.render(scene, camera);
+  }
+
+  frame();
+
+  // отладочный доступ (не влияет на игру)
+  window.__game = {
+    scene: scene, camera: camera, renderer: renderer, player: player,
+    get pitch() { return camPitch; }, get yaw() { return camYaw; }, get dist() { return camDist; },
+    get underwater() { return uw; }, get depth() { return WATER_Y - terrainHeight(player.position.z); }
+  };
+})();
+</script>
+</body>
+</html>
