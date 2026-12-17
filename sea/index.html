@@ -24,14 +24,19 @@
     opacity: 0; transition: opacity .2s ease;
   }
   #lock.on { opacity: 1; }
-  #snd {
+  #snd, #nightbtn {
     position: fixed; right: 14px; top: 14px; z-index: 7;
     width: 40px; height: 40px; padding: 0;
     display: flex; align-items: center; justify-content: center;
     color: #fff; background: rgba(0, 0, 0, .38); border: 0;
     border-radius: 10px; cursor: pointer; -webkit-tap-highlight-color: transparent;
   }
-  #snd:hover { background: rgba(0, 0, 0, .52); }
+  #snd:hover, #nightbtn:hover { background: rgba(0, 0, 0, .52); }
+  #nightbtn { right: 62px; }
+  #nightbtn .moon { display: none; }
+  #nightbtn.night .sun { display: none; }
+  #nightbtn.night .moon { display: inline; }
+  #nightbtn.night { color: #cfe0ff; }
   #snd .mute { display: none; }
   #snd.off .waves { display: none; }
   #snd.off .mute { display: inline; }
@@ -43,7 +48,7 @@
 </style>
 </head>
 <body>
-<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · W/S — вперёд/назад · A/D — поворот персонажа · Shift — бег · Пробел — прыжок · Q/E — всплыть/погрузиться (в воде) · колесо — зум · M — звук</div>
+<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · W/S — вперёд/назад · A/D — поворот персонажа · Shift — бег · Пробел — прыжок · Q/E — всплыть/погрузиться (в воде) · N — день/ночь · колесо — зум · M — звук</div>
 <div id="lock">Мышь захвачена игрой · Esc или правая кнопка — освободить</div>
 <div id="uw"></div>
 <button id="snd" type="button" title="Звук: вкл (M)" aria-label="Звук" aria-pressed="true">
@@ -57,6 +62,15 @@
       <path d="M14.3 9.5l4.6 5"/>
       <path d="M18.9 9.5l-4.6 5"/>
     </g>
+  </svg>
+</button>
+<button id="nightbtn" type="button" title="Сейчас день — переключить на ночь (N)" aria-label="День или ночь" aria-pressed="false">
+  <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true">
+    <g class="sun" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round">
+      <circle cx="12" cy="12" r="4.2"/>
+      <path d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"/>
+    </g>
+    <path class="moon" d="M15.2 3.4a8.8 8.8 0 1 0 5.4 13.7A7.5 7.5 0 0 1 15.2 3.4z" fill="currentColor"/>
   </svg>
 </button>
 <script src="three.min.js"></script>
@@ -83,7 +97,8 @@
   document.body.appendChild(renderer.domElement);
 
   // ---------- свет ----------
-  scene.add(new THREE.HemisphereLight(0xe8f4ff, 0x3b7528, 0.6));
+  const hemi = new THREE.HemisphereLight(0xe8f4ff, 0x3b7528, 0.6);
+  scene.add(hemi);
 
   // солнце — невысоко над морем, чуть правее: его видно с берега, а тени ложатся длинными полосами
   const sunDir = new THREE.Vector3(0.416, 0.216, -0.883).normalize();
@@ -622,6 +637,7 @@
     uWaterY: { value: WATER_Y },
     uSunDir: { value: sunDir.clone() },
     uCam: { value: new THREE.Vector3() },
+    uNight: { value: 0 },                                          // 0 — день, 1 — ночь
     uSky: { value: new THREE.Vector3(0.663, 0.812, 0.910) },       // sRGB цвет неба (SKY)
     uFogColor: { value: new THREE.Vector3(0.663, 0.812, 0.910) },
     uFogNear: { value: 60 },
@@ -648,6 +664,7 @@
     fragmentShader: `
       uniform float uTime, uWaterY, uFogNear, uFogFar;
       uniform vec3 uSunDir, uCam, uSky, uFogColor;
+      uniform float uNight;
       uniform vec2 uPlayer;
       uniform float uRipAmp;
       uniform vec4 uRings[4];
@@ -703,6 +720,7 @@
         vec2 p = vWorld.xz;
         float t = uTime;
         float baseDepth = uWaterY - terrainH(p.y);          // глубина без волн
+        vec3 nightTint = mix(vec3(1.0), vec3(0.30, 0.40, 0.62), uNight);   // ночью вода темнее и синее
 
         // Прибой у берега: вода медленно накатывает и отступает, а кромка неровная —
         // языки прибоя и мелкие завитки бегут вдоль берега (никаких прямых линий и углов).
@@ -766,6 +784,7 @@
           vec3 cDeep = vec3(0.07, 0.30, 0.47);
           col = mix(cShallow, cMid, smoothstep(0.10, 1.10, dl));
           col = mix(col, cDeep, smoothstep(1.10, 2.30, dl));
+          col *= nightTint;
           alpha = mix(0.13, 0.86, smoothstep(0.0, 2.2, dl));
 
           // пологие волны чуть светлее со стороны солнца — рябь читается даже без бликов
@@ -780,7 +799,7 @@
 
           // небо отражается на пологих лучах зрения (у горизонта — светлее, как дымка)
           vec3 R = reflect(-V, n);
-          vec3 skyR = mix(vec3(0.76, 0.87, 0.95), uSky, pow(clamp(R.y, 0.0, 1.0), 0.55));
+          vec3 skyR = mix(vec3(0.76, 0.87, 0.95) * nightTint, uSky, pow(clamp(R.y, 0.0, 1.0), 0.55));
           col = mix(col, skyR, fres * 0.62);
           alpha = max(alpha, fres * 0.78);
 
@@ -789,7 +808,7 @@
           float spark = 0.30 + 0.70 * vnoise(p * 2.4 + vec2(t * 0.22, -t * 0.16));
           float glint = pow(sd, 180.0) * 1.7 * spark;
           float sheen = pow(sd, 20.0) * 0.055;
-          col += vec3(1.0, 0.96, 0.84) * (glint + sheen);
+          col += mix(vec3(1.0, 0.96, 0.84), vec3(0.76, 0.84, 1.0), uNight) * (glint + sheen) * mix(1.0, 0.55, uNight);
           alpha = clamp(alpha + glint * 0.7 + sheen * 0.5, 0.0, 1.0);
 
           // прибой: кружево пены у кромки и рваная полоса от набегающей волны
@@ -803,7 +822,7 @@
           float bandFoam = band * smoothstep(0.35, 0.68, lace) * 0.72;
           float foam = clamp(edgeFoam + bandFoam, 0.0, 1.0);
           foam = clamp(foam + ripFoam * mix(0.35, 1.0, lace), 0.0, 1.0);
-          col = mix(col, vec3(0.97, 0.99, 1.0), foam);
+          col = mix(col, vec3(0.97, 0.99, 1.0) * mix(1.0, 0.62, uNight), foam);
           alpha = max(alpha, foam);
           alpha *= smoothstep(0.0, 0.008, dl0);           // мягкая кромка воды
         } else {
@@ -811,7 +830,7 @@
           vec3 nU = normalize(vec3(wv.y, -1.0, wv.z));
           float ndv = clamp(dot(nU, V), 0.0, 1.0);
           float fU = pow(1.0 - ndv, 2.5);
-          col = mix(vec3(0.14, 0.50, 0.62), vec3(0.72, 0.93, 0.94), 0.25 + 0.75 * fU);
+          col = mix(vec3(0.14, 0.50, 0.62), vec3(0.72, 0.93, 0.94), 0.25 + 0.75 * fU) * nightTint;
           alpha = mix(0.80, 0.97, fU);
         }
 
@@ -840,6 +859,12 @@
   const UW_COLOR = new THREE.Color(0x186280);
   const SKY_SRGB = [0.663, 0.812, 0.910];
   const UW_SRGB = [0.094, 0.384, 0.502];
+  // ночная палитра: тёмно-синее небо и глубокая сине-зелёная вода
+  const NIGHT_SKY_COLOR = new THREE.Color(0x0c1730);
+  const NIGHT_UW_COLOR = new THREE.Color(0x081c2a);
+  const NIGHT_SKY_SRGB = [0.047, 0.090, 0.188];
+  const NIGHT_UW_SRGB = [0.031, 0.110, 0.165];
+  const skyColNow = new THREE.Color(), uwColNow = new THREE.Color();
   const uwEl = document.getElementById('uw');
 
   // ---------- небо: солнце, облака и горы вдалеке ----------
@@ -884,6 +909,89 @@
   sunDisc.position.copy(sunPos);
   sunDisc.scale.set(86, 86, 1);
   sky.add(sunHalo, sunDisc);
+
+  // луна: бледный диск с кратерами и мягким ореолом — появляется вместо солнца ночью
+  function moonTexture() {
+    const S = 256;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    const g = cv.getContext('2d');
+    const gr = g.createRadialGradient(S / 2, S / 2, 0, S / 2, S / 2, S / 2);
+    gr.addColorStop(0, 'rgba(246,248,255,1)');
+    gr.addColorStop(0.62, 'rgba(228,236,250,1)');
+    gr.addColorStop(0.78, 'rgba(205,218,240,0.9)');
+    gr.addColorStop(0.9, 'rgba(190,205,235,0.35)');
+    gr.addColorStop(1, 'rgba(180,195,230,0)');
+    g.fillStyle = gr;
+    g.beginPath(); g.arc(S / 2, S / 2, S / 2, 0, Math.PI * 2); g.fill();
+    g.save();
+    g.beginPath(); g.arc(S / 2, S / 2, S * 0.40, 0, Math.PI * 2); g.clip();
+    for (let i = 0; i < 16; i++) {
+      const a = Math.random() * Math.PI * 2, rr = Math.sqrt(Math.random()) * S * 0.36;
+      const x = S / 2 + Math.cos(a) * rr, y = S / 2 + Math.sin(a) * rr;
+      const r = 6 + Math.random() * 20;
+      const cg = g.createRadialGradient(x, y, 0, x, y, r);
+      cg.addColorStop(0, 'rgba(170,186,214,0.55)');
+      cg.addColorStop(0.7, 'rgba(180,196,222,0.28)');
+      cg.addColorStop(1, 'rgba(190,205,230,0)');
+      g.fillStyle = cg;
+      g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+    }
+    g.restore();
+    const t = new THREE.CanvasTexture(cv);
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+  const moonHalo = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: radialTexture([
+      [0, 'rgba(205,220,255,0.55)'], [0.35, 'rgba(180,200,250,0.22)'],
+      [0.7, 'rgba(150,175,235,0.07)'], [1, 'rgba(140,165,230,0)']
+    ]),
+    transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending, opacity: 0
+  }));
+  moonHalo.position.copy(sunPos);
+  moonHalo.scale.set(240, 240, 1);
+  const moonDisc = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: moonTexture(), transparent: true, depthWrite: false, fog: false, opacity: 0
+  }));
+  moonDisc.position.copy(sunPos);
+  moonDisc.scale.set(64, 64, 1);
+  moonHalo.visible = false;
+  moonDisc.visible = false;
+  sky.add(moonHalo, moonDisc);
+
+  // звёзды: точки на небесной сфере над горизонтом (ночью проявляются, днём скрыты)
+  const stars = (function () {
+    const N = 900;
+    const pos = new Float32Array(N * 3), col = new Float32Array(N * 3);
+    for (let i = 0; i < N; i++) {
+      const y = Math.abs(Math.random() * 2 - 1) * 0.96 + 0.03;   // выше горизонта
+      const th = Math.random() * Math.PI * 2;
+      const r = Math.sqrt(Math.max(0, 1 - y * y));
+      const R = 620;
+      pos[i * 3] = Math.cos(th) * r * R;
+      pos[i * 3 + 1] = y * R;
+      pos[i * 3 + 2] = Math.sin(th) * r * R;
+      const b = 0.45 + Math.random() * 0.55;
+      const warm = Math.random();
+      col[i * 3] = b * (0.92 + 0.08 * warm);
+      col[i * 3 + 1] = b * (0.95 + 0.03 * warm);
+      col[i * 3 + 2] = b * (1.0 - 0.08 * warm);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    const m = new THREE.PointsMaterial({
+      size: 2.2, sizeAttenuation: false, vertexColors: true, transparent: true,
+      opacity: 0, depthWrite: false, fog: false
+    });
+    const p = new THREE.Points(g, m);
+    p.frustumCulled = false;
+    p.visible = false;
+    sky.add(p);
+    return p;
+  })();
 
   // пушистое облако: крупные клубы в середине, мелкие по краям, снизу — голубоватая тень
   function cloudTexture() {
@@ -942,13 +1050,14 @@
       const toward = (bx * sunDir.x + y * sunDir.y + bz * sunDir.z) / (Math.hypot(bx, y, bz) || 1);
       if (r > 90 && toward < 0.93) break;
     }
-    s.userData = { bx: bx, bz: bz, y: y, spd: 1.1 + Math.random() * 1.6 };
+    s.userData = { bx: bx, bz: bz, y: y, spd: 1.1 + Math.random() * 1.6, op0: s.material.opacity };
     s.position.set(bx, y, bz);
     scene.add(s);
     clouds.push(s);
   }
 
   // горы вдалеке: низкополигональные вершины по кругу горизонта, заранее подкрашенные дымкой
+  let mountainMat = null;
   (function buildMountains() {
     const pos = [], col = [];
     function hazed(hex, br, haze) {
@@ -1021,7 +1130,8 @@
     geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     geo.computeBoundingSphere();
-    sky.add(new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ vertexColors: true, fog: false })));
+    mountainMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false, transparent: true });
+    sky.add(new THREE.Mesh(geo, mountainMat));
   })();
 
   // ---------- человек ----------
@@ -1141,6 +1251,7 @@
     if (c === 'Space') jumpBuf = 0.14;          // прыжок: сработает и на бегу, и чуть раньше приземления
     if (c === 'Escape') releaseMouse();
     if (c === 'KeyM') toggleSound();
+    if (c === 'KeyN') toggleNight();
     if (c === 'Space' || c.indexOf('Arrow') === 0) e.preventDefault();
     startAudio();
   });
@@ -1365,6 +1476,49 @@
     showHint(2500);
   }
 
+  // ---------- день / ночь (кнопка-иконка и клавиша N) ----------
+  // Ночью вместо солнца встаёт луна, небо тёмно-синее со звёздами, свет луны холодный и тусклый,
+  // вода и облака темнеют; переход плавный (night 0→1, ~1.5 с).
+  let nightOn = false, night = 0, nightApplied = -1;
+  const nightBtn = document.getElementById('nightbtn');
+  function syncNightBtn() {
+    nightBtn.classList.toggle('night', nightOn);
+    nightBtn.title = nightOn ? 'Сейчас ночь — переключить на день (N)' : 'Сейчас день — переключить на ночь (N)';
+    nightBtn.setAttribute('aria-pressed', nightOn ? 'true' : 'false');
+  }
+  function toggleNight() { nightOn = !nightOn; syncNightBtn(); }
+  nightBtn.addEventListener('click', toggleNight);
+  function applyNight(n) {
+    if (Math.abs(n - nightApplied) < 0.0005) return;
+    nightApplied = n;
+    hemi.intensity = 0.60 - 0.38 * n;
+    hemi.color.setRGB(0.910 - 0.35 * n, 0.957 - 0.307 * n, 1.0 - 0.16 * n);
+    hemi.groundColor.setRGB(0.231 - 0.111 * n, 0.459 - 0.289 * n, 0.157 + 0.073 * n);
+    sun.intensity = 1.25 - 0.91 * n;
+    sun.color.setRGB(1.0 - 0.28 * n, 0.953 - 0.153 * n, 0.878 + 0.122 * n);
+    sunDisc.material.opacity = 1 - n;
+    sunHalo.material.opacity = 0.9 * (1 - n);
+    sunDisc.visible = n < 0.999;
+    sunHalo.visible = n < 0.999;
+    moonDisc.material.opacity = n;
+    moonHalo.material.opacity = 0.85 * n;
+    moonDisc.visible = n > 0.001;
+    moonHalo.visible = n > 0.001;
+    stars.material.opacity = n;
+    stars.visible = n > 0.02;
+    // горы ночью почти сливаются с небом: темнеют и растворяются (едва заметный силуэт)
+    if (mountainMat) {
+      mountainMat.color.setRGB(1 - 0.94 * n, 1 - 0.925 * n, 1 - 0.89 * n);
+      mountainMat.opacity = 1 - 0.88 * n;
+    }
+    // облака ночью остаются, но тёмные и еле заметные (лунные силуэты, не белые)
+    for (let i = 0; i < clouds.length; i++) {
+      const c = clouds[i];
+      c.material.color.setRGB(1 - 0.98 * n, 1 - 0.968 * n, 1 - 0.93 * n);   // ночью ≈ sRGB (0.16, 0.20, 0.30) — тёмно-синие
+      c.material.opacity = (c.userData.op0 !== undefined ? c.userData.op0 : 0.85) * (1 - 0.5 * n);
+    }
+  }
+
   // короткий всплеск: шумовой «пшш» через полосовой фильтр (вход в воду, шаги по воде, падение)
   function splashSound(strength) {
     const ctx = sound.ctx;
@@ -1481,6 +1635,11 @@
     requestAnimationFrame(frame);
     const dt = Math.min(clock.getDelta(), 0.05);
     tSec += dt;
+
+    // день/ночь: плавный переход (свет, небо, луна/солнце, звёзды, облака, вода)
+    night += ((nightOn ? 1 : 0) - night) * (1 - Math.exp(-3.0 * dt));
+    if (night < 0.001) night = 0; else if (night > 0.999) night = 1;
+    applyNight(night);
 
     // море: волны, блики и прибой считает шейдер (уровень воды задаёт uWaterY = WATER_Y)
     waterUniforms.uTime.value = tSec;
@@ -1671,16 +1830,27 @@
     const under = camera.position.y < WATER_Y - 0.03;
     uw += ((under ? 1 : 0) - uw) * (1 - Math.exp(-9 * dt));
     if (uw < 0.001) uw = 0; else if (uw > 0.999) uw = 1;
-    bgCol.copy(SKY_COLOR).lerp(UW_COLOR, uw);
+    // небо и вода: день ↔ ночь, затем над/под водой (uw)
+    skyColNow.copy(SKY_COLOR).lerp(NIGHT_SKY_COLOR, night);
+    uwColNow.copy(UW_COLOR).lerp(NIGHT_UW_COLOR, night);
+    bgCol.copy(skyColNow).lerp(uwColNow, uw);
     scene.fog.color.copy(bgCol);
     scene.fog.near = 60 + (1.5 - 60) * uw;
     scene.fog.far = 230 + (38 - 230) * uw;
     waterUniforms.uFogNear.value = scene.fog.near;
     waterUniforms.uFogFar.value = scene.fog.far;
+    const ns0 = SKY_SRGB[0] + (NIGHT_SKY_SRGB[0] - SKY_SRGB[0]) * night;
+    const ns1 = SKY_SRGB[1] + (NIGHT_SKY_SRGB[1] - SKY_SRGB[1]) * night;
+    const ns2 = SKY_SRGB[2] + (NIGHT_SKY_SRGB[2] - SKY_SRGB[2]) * night;
+    const nu0 = UW_SRGB[0] + (NIGHT_UW_SRGB[0] - UW_SRGB[0]) * night;
+    const nu1 = UW_SRGB[1] + (NIGHT_UW_SRGB[1] - UW_SRGB[1]) * night;
+    const nu2 = UW_SRGB[2] + (NIGHT_UW_SRGB[2] - UW_SRGB[2]) * night;
+    waterUniforms.uSky.value.set(ns0, ns1, ns2);
+    waterUniforms.uNight.value = night;
     waterUniforms.uFogColor.value.set(
-      SKY_SRGB[0] + (UW_SRGB[0] - SKY_SRGB[0]) * uw,
-      SKY_SRGB[1] + (UW_SRGB[1] - SKY_SRGB[1]) * uw,
-      SKY_SRGB[2] + (UW_SRGB[2] - SKY_SRGB[2]) * uw
+      ns0 + (nu0 - ns0) * uw,
+      ns1 + (nu1 - ns1) * uw,
+      ns2 + (nu2 - ns2) * uw
     );
     if (Math.abs(uw - uwShown) > 0.002) { uwShown = uw; uwEl.style.opacity = uw.toFixed(3); }
     const openSky = uw < 0.5;
@@ -1726,6 +1896,7 @@
     get pitch() { return camPitch; }, get yaw() { return camYaw; }, get dist() { return camDist; },
     get underwater() { return uw; }, get depth() { return WATER_Y - terrainHeight(player.position.z); },
     get wet() { return wetMix; }, get swimming() { return swimming; }, get swimMix() { return swimMix; },
+    get night() { return night; }, toggleNight: toggleNight, stars: stars, moon: moonDisc, sunSprites: [sunDisc, sunHalo],
     feet: feet, rings: rings, spawnSplash: spawnSplash, spawnRing: spawnRing,
     sound: sound
   };
