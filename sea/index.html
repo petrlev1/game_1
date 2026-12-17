@@ -43,7 +43,7 @@
 </style>
 </head>
 <body>
-<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · W/S — вперёд/назад · A/D — поворот персонажа · Shift — бег · Пробел — прыжок · колесо — зум · M — звук</div>
+<div id="hint">Клик — мышь вращает камеру (Esc — отпустить) · W/S — вперёд/назад · A/D — поворот персонажа · Shift — бег · Пробел — прыжок · Q/E — всплыть/погрузиться (в воде) · колесо — зум · M — звук</div>
 <div id="lock">Мышь захвачена игрой · Esc или правая кнопка — освободить</div>
 <div id="uw"></div>
 <button id="snd" type="button" title="Звук: вкл (M)" aria-label="Звук" aria-pressed="true">
@@ -543,6 +543,65 @@
   const sand = new THREE.Mesh(sandGeo, sandMat);
   sand.receiveShadow = true;
   scene.add(sand);
+
+  // ---------- следы на песке ----------
+  // Пул «отпечатков» (InstancedMesh): маленькие полупрозрачные карточки-следы с текстурой стопы.
+  // Остаются там, где игрок прошёл по сухому песку (высота = terrainHeight + duneH), старые
+  // вытесняются по кругу, когда пул заполнен.
+  function footTexture() {
+    const W = 64, H = 96;
+    const cv = document.createElement('canvas');
+    cv.width = W; cv.height = H;
+    const g = cv.getContext('2d');
+    if ('filter' in g) g.filter = 'blur(0.9px)';
+    // светлый валик выдавленного песка по краю
+    g.fillStyle = 'rgba(255, 246, 222, 0.2)';
+    g.beginPath(); g.ellipse(32, 28, 16.5, 20.5, 0, 0, Math.PI * 2); g.fill();
+    g.beginPath(); g.ellipse(32, 72, 13.5, 15.5, 0, 0, Math.PI * 2); g.fill();
+    // сам след: носок шире, пятка уже, середина сужена (арка стопы)
+    function blob(cx, cy, rx, ry, a) {
+      g.fillStyle = 'rgba(66, 47, 27, ' + a + ')';
+      g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); g.fill();
+    }
+    blob(32, 28, 13.5, 17, 0.74);
+    blob(33, 52, 7.5, 14, 0.46);
+    blob(32, 74, 10.5, 12, 0.70);
+    const t = new THREE.CanvasTexture(cv);
+    if ('colorSpace' in t) t.colorSpace = THREE.SRGBColorSpace;
+    else t.encoding = THREE.sRGBEncoding;
+    return t;
+  }
+
+  const FOOT_N = 800;
+  const footGeo = new THREE.PlaneGeometry(0.30, 0.42);
+  footGeo.rotateX(-Math.PI / 2);
+  const footMat = new THREE.MeshBasicMaterial({
+    map: footTexture(), transparent: true, opacity: 0.95, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4
+  });
+  const feet = new THREE.InstancedMesh(footGeo, footMat, FOOT_N);
+  feet.frustumCulled = false;
+  feet.renderOrder = 1;
+  const footM4 = new THREE.Matrix4(), footQ = new THREE.Quaternion(), footP = new THREE.Vector3(), footS = new THREE.Vector3();
+  const footAxisY = new THREE.Vector3(0, 1, 0);
+  const footHide = new THREE.Matrix4().makeScale(0.0001, 0.0001, 0.0001);
+  for (let i = 0; i < FOOT_N; i++) feet.setMatrixAt(i, footHide);
+  feet.instanceMatrix.needsUpdate = true;
+  scene.add(feet);
+  let footNext = 0;
+  function placeFootprint(x, z, rotY, side, fwd) {
+    const fx = x - Math.cos(rotY) * 0.125 * side + Math.sin(rotY) * fwd;
+    const fz = z + Math.sin(rotY) * 0.125 * side + Math.cos(rotY) * fwd;
+    const gy = terrainHeight(fz) + duneH(fx, fz) + 0.015;
+    const sc = 0.9 + Math.random() * 0.2;
+    footP.set(fx, gy, fz);
+    footQ.setFromAxisAngle(footAxisY, rotY + Math.PI + side * 0.12 + (Math.random() - 0.5) * 0.10);
+    footS.set(sc, 1, sc);
+    footM4.compose(footP, footQ, footS);
+    feet.setMatrixAt(footNext, footM4);
+    footNext = (footNext + 1) % FOOT_N;
+    feet.instanceMatrix.needsUpdate = true;
+  }
 
   // дно моря вдали
   const seaFloorGeo = new THREE.PlaneGeometry(4000, 2000);
@@ -1174,12 +1233,15 @@
 
   // ---------- физика / анимация ----------
   const WALK = 3.0, RUN = 6.2, TURN = 2.5, GRAVITY = 18, JUMP = 5.2;
+  const SWIM_FLOAT = 1.15, SWIM_WALK = 2.1, SWIM_RUN = 3.4;   // плавание: вода по грудь, скорости
 
   const vel = new THREE.Vector2(0, 0);
   let vy = 0, onGround = true, walkPhase = 0, idleTime = 0, tSec = 0;
   let uw = 0, uwShown = -1;      // 0 — камера над водой, 1 — под водой (плавно)
   let wetMix = 0, wasWet = false, stepRipT = 0;   // ноги под водой (плавно) и таймер шагов по воде
+  let swimming = false, swimMix = 0, wasSwim = false;   // плавание: флаг, плавный переход для анимации, прошлый кадр
   let jumpBuf = 0;                               // буфер прыжка (с): нажал перед приземлением — прыгнет
+  let stepDist = 0, stepSide = 1;                // накопленная дистанция шага для следов на песке
   player.rotation.y = Math.PI;   // стартом лицом к морю
 
   const camPos = new THREE.Vector3();
@@ -1442,8 +1504,12 @@
     const hTerr = terrainHeight(player.position.z);
     const depth = WATER_Y - hTerr;                       // глубина воды над дном
     const running = keys.ShiftLeft || keys.ShiftRight;
+    const swimNow = depth > SWIM_FLOAT;                   // глубже 1.45 м — не идём по дну, а плаваем
+    swimming = swimNow;
     const wade = Math.max(0, Math.min(1, depth / 1.6));
-    const speed = (running ? RUN : WALK) * (1 - 0.45 * wade) * (fwdIn < 0 ? 0.62 : 1);
+    const speed = swimNow
+      ? (running ? SWIM_RUN : SWIM_WALK)
+      : (running ? RUN : WALK) * (1 - 0.45 * wade) * (fwdIn < 0 ? 0.62 : 1);
     const dirX = Math.sin(player.rotation.y) * fwdIn;
     const dirZ = Math.cos(player.rotation.y) * fwdIn;
     const k = 1 - Math.exp(-12 * dt);
@@ -1454,18 +1520,32 @@
     player.position.x += vel.x * dt;
     player.position.z += vel.y * dt;
 
-    // прыжок (в глубокой воде не прыгаем): работает и на бегу с зажатым Shift
+    // прыжок/гравитация на суше и мелководье; на глубине — плавание: Q — всплыть, E — погрузиться
     const floorY = hTerr;
     const wasOnGround = onGround;
     jumpBuf = Math.max(0, jumpBuf - dt);
-    if (onGround && (keys.Space || jumpBuf > 0) && depth < 1.2) { vy = JUMP; onGround = false; jumpBuf = 0; }
-    vy -= GRAVITY * dt;
-    const vyFall = vy;
-    player.position.y += vy * dt;
-    if (player.position.y <= floorY) {
-      vy = 0; onGround = true;
-      player.position.y = floorY;
+    if (swimNow) {
+      const floatY = WATER_Y - SWIM_FLOAT;                 // линия плавания: вода по шею
+      vy += ((floatY - player.position.y) * 3.2 - vy * 2.4) * dt;   // плавучесть тянет к поверхности
+      if (keys.KeyQ) vy += 5.5 * dt;                       // Q — всплыть
+      if (keys.KeyE) vy -= 5.5 * dt;                       // E — погрузиться
+      vy = Math.max(-2.4, Math.min(2.0, vy));
+      player.position.y += vy * dt;
+      const maxY = floatY + 0.25, minY = floorY + 0.05;
+      if (player.position.y > maxY) { player.position.y = maxY; if (vy > 0) vy = 0; }
+      if (player.position.y < minY) { player.position.y = minY; if (vy < 0) vy = 0; }
+      onGround = false;
+      jumpBuf = 0;
+    } else {
+      if (onGround && (keys.Space || jumpBuf > 0) && depth < 1.2) { vy = JUMP; onGround = false; jumpBuf = 0; }
+      vy -= GRAVITY * dt;
+      player.position.y += vy * dt;
+      if (player.position.y <= floorY) {
+        vy = 0; onGround = true;
+        player.position.y = floorY;
+      }
     }
+    const vyFall = vy;
 
     // анимация ходьбы
     const hSpeed = vel.length();
@@ -1473,7 +1553,15 @@
     if (hSpeed > 0.15) walkPhase += dt * (4 + hSpeed * 1.5);
     const swing = Math.sin(walkPhase) * 0.6 * amp;
 
-    if (!onGround) {
+    if (swimNow) {
+      // плавание: руки гребут, ноги болтаются; на ходу корпус наклоняется вперёд
+      const sp = Math.min(1, hSpeed / SWIM_WALK);
+      const ph = tSec * (hSpeed > 0.3 ? 3.0 + sp * 2.4 : 1.7);
+      legL.rotation.x = Math.sin(ph) * 0.34 - 0.15;
+      legR.rotation.x = -Math.sin(ph) * 0.34 - 0.15;
+      armL.rotation.x = -0.95 + Math.sin(ph + Math.PI) * (0.3 + 0.45 * sp);
+      armR.rotation.x = -0.95 + Math.sin(ph) * (0.3 + 0.45 * sp);
+    } else if (!onGround) {
       legL.rotation.x += (0.45 - legL.rotation.x) * 0.2;
       legR.rotation.x += (-0.25 - legR.rotation.x) * 0.2;
       armL.rotation.x += (-0.9 - armL.rotation.x) * 0.2;
@@ -1484,7 +1572,10 @@
       armL.rotation.x = -swing * 0.85;
       armR.rotation.x = swing * 0.85;
     }
-    body.position.y = onGround ? Math.abs(Math.sin(walkPhase)) * 0.035 * amp : 0;
+    swimMix += ((swimNow ? 1 : 0) - swimMix) * (1 - Math.exp(-6 * dt));
+    body.rotation.x = 0.42 * swimMix * (0.2 + 0.8 * Math.min(1, hSpeed / SWIM_WALK));
+    body.position.y = onGround ? Math.abs(Math.sin(walkPhase)) * 0.035 * amp
+      : (swimNow ? Math.sin(tSec * 1.7) * 0.03 : 0);
 
     // ---------- волны и брызги у игрока ----------
     const inWater = player.position.y < WATER_Y - 0.02;          // ноги под водой
@@ -1497,6 +1588,13 @@
       splashSound(0.45 + 0.35 * sp);
     }
     wasWet = inWater;
+    if (swimNow && !wasSwim) {
+      // зашли на глубину — поплыли: круги и небольшой всплеск
+      spawnRing(player.position.x, player.position.z, 0.03);
+      spawnSplash(player.position.x, WATER_Y, player.position.z, 8, 0.6);
+      splashSound(0.3);
+    }
+    wasSwim = swimNow;
     if (!wasOnGround && onGround && inWater && vyFall < -1.5) {
       // плюхнулся в воду с прыжка — кольца побольше и брызг побольше
       const imp = Math.min(1, -vyFall / 8);
@@ -1515,7 +1613,30 @@
         spawnSplash(player.position.x, WATER_Y, player.position.z, 2 + Math.round(3 * sp), 0.45 + 0.5 * sp);
         splashSound(0.18 + 0.22 * sp);
       }
+    } else if (swimNow && hSpeed > 0.4) {
+      // плывём — через равные промежутки расходится кольцо и пара капель
+      stepRipT -= dt;
+      if (stepRipT <= 0) {
+        stepRipT = 0.5;
+        spawnRing(player.position.x, player.position.z, 0.012);
+        spawnSplash(player.position.x, WATER_Y, player.position.z, 2, 0.5);
+        splashSound(0.12);
+      }
     } else stepRipT = Math.min(stepRipT, 0.1);
+
+    // следы на сухом песке: отпечаток на каждый шаг, левая/правая нога по очереди
+    const onSand = onGround && !inWater && player.position.z < BEACH_Z - 0.4 && player.position.y > WATER_Y + 0.03;
+    if (onSand && hSpeed > 0.35) {
+      stepDist += hSpeed * dt;
+      const stride = running ? 0.95 : 0.64;
+      if (stepDist >= stride) {
+        stepDist = 0;
+        stepSide = -stepSide;
+        placeFootprint(player.position.x, player.position.z, player.rotation.y, stepSide, fwdIn >= 0 ? 0.14 : -0.14);
+      }
+    } else if (!onSand) {
+      stepDist = Math.min(stepDist, 0.3);
+    }
 
     // камера от третьего лица
     const cp = Math.cos(camPitch);
@@ -1579,7 +1700,7 @@
       waterUniforms.uRings.value[i].set(r.x, r.z, r.age, r.amp);
     }
     waterUniforms.uPlayer.value.set(player.position.x, player.position.z);
-    waterUniforms.uRipAmp.value = wetMix * (0.30 + 0.70 * Math.min(1, hSpeed / RUN));
+    waterUniforms.uRipAmp.value = wetMix * (0.30 + 0.70 * Math.min(1, hSpeed / (swimNow ? SWIM_WALK : RUN)));
     updateSplashes(dt);
 
     // трава: поле привязано к миру (кустики не переставляются), верхушки качаются от ветра
@@ -1604,8 +1725,8 @@
     scene: scene, camera: camera, renderer: renderer, player: player,
     get pitch() { return camPitch; }, get yaw() { return camYaw; }, get dist() { return camDist; },
     get underwater() { return uw; }, get depth() { return WATER_Y - terrainHeight(player.position.z); },
-    get wet() { return wetMix; },
-    rings: rings, spawnSplash: spawnSplash, spawnRing: spawnRing,
+    get wet() { return wetMix; }, get swimming() { return swimming; }, get swimMix() { return swimMix; },
+    feet: feet, rings: rings, spawnSplash: spawnSplash, spawnRing: spawnRing,
     sound: sound
   };
 })();
